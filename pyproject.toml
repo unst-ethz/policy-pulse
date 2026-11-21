@@ -88,5 +88,6 @@ dev = [
 # (what the Docker image runs) leaves both out. Install with `uv sync --group notebooks`.
 notebooks = [
     "altair>=6.2.2",
+    "ipykernel>=7.4.0",
     "marimo>=0.24.0",
 ]
