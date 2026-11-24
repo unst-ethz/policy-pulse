@@ -21,13 +21,15 @@ Scripts that collect the SC records for years 80–81 plus the catalogue's struc
 find every vote event, cut out every statement, link statements to votes, map countries to ISO3 and
 read stated positions. Output goes to `data/sc_meeting_records/` at the repo root (gitignored).
 Run on all of 2025–26 (502 records); the manual checks the plan asks for are still to do.
-Step 6 (reasons) has the guideline, the Label Studio tasks and the training labels (70 % of 2025,
-labelled by Sonnet subagents); the sentence table and the labels are force-added to git (`sc/README.md`,
-"Reason labels"). The model is not trained yet.
+Step 6 (reasons) has the guideline, the Label Studio tasks and the training labels (all of 2025,
+labelled by Sonnet subagents, guideline v0.3); the sentence table and the labels are force-added to
+git (`sc/README.md`, "Reason labels"). Model A is trained on all of 2025 (dev AP 0.68 against the
+Sonnet labels); not yet run on test. **State, targets and next steps: `sc/REASON_STATUS.md`.**
 
 | File | What it is |
 |---|---|
 | `sc/README.md` | **Start here.** How to run, every output file and column, known limits. |
+| `sc/REASON_STATUS.md` | **State of the reason model** (step 6) on one page: targets against the state, data and labels, models and results, what we learned, open decisions, next steps. |
 | `sc/RULES.md` | **Central list of the parsing rules:** the fixed words in the records that decide vote events, outcomes (adopted / failed / vetoed), before/after blocks, group statements and stated positions; the Charter voting rules behind them. |
 | `sc/SOURCES.md` | Which field comes from the catalogue, which from the PDF, what the catalogue lacks, and the cross-checks between the two. |
 | `sc/PECULIARITIES.md` | Every quirk of the catalogue, the downloads, the PDF layout and Council practice, with examples and how the code handles it. |
@@ -46,6 +48,7 @@ labelled by Sonnet subagents); the sentence table and the labels are force-added
 | `sc/REASON_GUIDELINE.md` | Step 6: the labelling guideline (v0.3), with the decisions from the guideline checks and a change log. |
 | `sc/labelstudio.py` | Step 6: Label Studio config and tasks (`check`, `check2`, `test`); converts exports into label rows. |
 | `sc/label_agents.py` | Step 6: pre-labels by Claude Code subagents (prompt files, then `collect`). Runs, results and decisions: `sc/README.md`, "Reason labels". |
+| `sc/reason_data.py`, `sc/reason_train.py` | Step 6: the Reason sentence classifier (model A): windows, zero-shot baseline, training, prediction. Needs `uv run --group reason`. Results: `sc/README.md`, "Reason classifier". |
 | `sc/common.py` | Paths, symbol helpers, HTTP and catalogue search. |
 
 ## `legacy/`
@@ -67,4 +70,5 @@ event skeleton from the catalogue and only statements and missing roll calls fro
 all of 2025–26, and step 6 up to the training labels: reason-model research, the frozen sentence
 table, guideline v0.1 → v0.2 → v0.3 after Simon's review and the first check (kappa 0.40), Label
 Studio tasks, then pre-labels by Claude Code subagents (Opus, Sonnet and Haiku on check 2; Sonnet
-on 70 % of 2025).
+on 70 % of 2025). Then the first classifier: a `reason` dependency group with CUDA torch, the
+zero-shot NLI baseline and model A (10, then 20 epochs).

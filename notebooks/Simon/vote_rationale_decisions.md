@@ -144,7 +144,8 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
    Wolken). LLM labels with low confidence go to humans first (research: Wang et al. 2021). The LLM
    never sees or produces anything that is shown in the app.
    *Done (24 Nov 2026):* Claude Code Sonnet subagents (`sc/label_agents.py`, one Workflow) labelled
-   a seeded 70 % of 2025 with guideline v0.3; Sonnet was chosen after Opus, Sonnet and Haiku labelled
+   a seeded 70 % of 2025 with guideline v0.3, then the other 30 % (same method, `--exclude`), so all
+   357 statements of 2025 have labels; Sonnet was chosen after Opus, Sonnet and Haiku labelled
    check 2. The "Hard" mark is ticked on 93 % of statements, so it can't pick cases for humans yet.
    Numbers and decisions: `sc/README.md`, "Reason labels".
 5. **Train**, in this order (research §8). Context helps: "That is why we could not support the text"
@@ -167,7 +168,7 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
    Fine-tuning a base model takes under an hour on the laptop GPU (RTX 3070 Ti, 8 GB); inference runs
    on CPU in milliseconds.
 
-   **Training setup (proposed 24 Nov 2026, not built yet, waits for Simon's OK):**
+   **Training setup (approved and built 24 Nov 2026; `sc/reason_data.py`, `sc/reason_train.py`):**
    - *Dependencies:* a `reason` dependency group in `pyproject.toml` (torch, transformers,
      sentencepiece, protobuf, scikit-learn, numpy); torch from the PyTorch cu126 index on Linux and
      Windows (the laptop driver supports CUDA 12.7; newer wheels may need a newer driver), PyPI
@@ -191,6 +192,13 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
      dev → model A, 3 seeds → short report. B, C, calibration and threshold come after.
    - *Outputs:* `reason/runs/<run>/` with `config.json` (args, model and commit, label file
      SHA-256), `metrics.jsonl`, `dev_predictions.jsonl` (`threshold: null` until step 6).
+   - *Done (24 Nov 2026), dev, mean of 3 seeds:* zero-shot NLI AP 0.25 (chance; base rate 0.22);
+     model A with 10 epochs AP 0.40 (best epoch always the last, so too few); **model A with 20 epochs
+     (now the default) AP 0.59, ROC-AUC 0.83, F1@0.5 0.60, kappa 0.47 against Sonnet, P@1 0.73**.
+     Then on all of 2025 (272 train statements instead of 190; `A25-e20`): on the same 85 dev
+     statements **AP 0.68 (old model 0.59), kappa 0.53, P@1 0.83**; best epoch now 10–12.
+     Far from the target; next are more labels, B/C and calibration. Details: `sc/README.md`,
+     "Reason classifier".
 6. **Calibrate and choose the threshold:** temperature scaling on dev; the threshold on a calibration
    split separate from test, with a binomial bound corrected for the thresholds tried (fixed-sequence
    testing; research §7). Report on test: lower bound of precision of positives (Clopper–Pearson),
@@ -294,9 +302,12 @@ link). The page reads the pipeline's JSON Lines files in `data/sc_meeting_record
 `SC_DATA_DIR`) when it is opened. Where the files are missing, e.g. on the deployed app, it shows only
 a "data not found" message.
 
-**What it shows:** one fixed meeting, **S/PV.10119** (11 March 2026, the situation in the Middle
-East), with one card per vote event: S/2026/155 → S/RES/2817(2026), adopted 13-0-2, and the Russian
-draft S/2026/159, not adopted 4-2-9.
+**What it shows:** one fixed meeting, **S/PV.10046** (17 November 2025, the situation in the Middle
+East, including the Palestinian question), one card: S/2025/748 → S/RES/2803(2025), adopted 13-0-2.
+Until 24 Nov 2026 it was S/PV.10119 (11 March 2026; S/2026/155 → S/RES/2817(2026), adopted 13-0-2,
+and the Russian draft S/2026/159, not adopted 4-2-9). It was moved because S/PV.10119 is the first
+meeting of the blind test set: model output on it before Simon labels it would break the blind
+labels. S/PV.10046 is in dev, so the model did not train on it. Move back after Simon's test labels.
 
 - **Card header:** catalogue title, draft → resolution symbol, outcome and totals, date, record link,
   "Provisional record" label, sponsors (count, expandable list).
@@ -304,10 +315,17 @@ draft S/2026/159, not adopted 4-2-9.
   has a vote chip, the country and one line per linked statement, or "No statement found".
 - **Statement line:** "before the vote" / "after the vote" tag, "Interpreted from <language>"
   when the member did not speak English, the highlighted sentence, link to the record.
-- **Placeholder for the reason:** the sentence in which the delegation states its vote (the cue
-  from `sc/positions.py`, e.g. "Therefore, China had no choice but to abstain in the voting."). If
-  there is no cue, the first sentence of the statement, without the speaker prefix. One banner at the
-  top says that this is a placeholder and repeats the "diplomatic acts" note.
+- **Reason (model A, since 24 Nov 2026):** the page reads `reason/runs/<run>/predictions_*.jsonl`
+  (from `reason_train.py predict`; run `A25-e20-s3`, the best dev seed, or `SC_REASON_RUN`) and the
+  sentence table, filtered to the meeting. It shows the sentences with a score of at least 0.5
+  (at most 3, in statement order, "…" for a gap) and a tag "Reason score 0.97". If no sentence
+  reaches 0.5, the top sentence in grey with "Low score (0.31)". 0.5 is not a calibrated threshold
+  (step 6 of the Reason model). The app does not need torch. In S/PV.10046 all 16 member statements
+  have a sentence at 0.78 or more.
+- **Fallback** (statement not in the sentence table or no predictions): the old placeholder, the
+  sentence in which the delegation states its vote (the cue from `sc/positions.py`), else the first
+  sentence, in grey with "No model score". The banner says the model is an early version (top
+  sentence right in about 3 of 4 statements on dev) and repeats the "diplomatic acts" note.
 
 **Follow-ups (not built):**
 
@@ -335,8 +353,7 @@ draft S/2026/159, not adopted 4-2-9.
 - **Stated-position check** on the line ("says: voted in favour ✓ matches the recorded vote").
 - **Full statement** on click, with the sentence highlighted in it; links to the paragraph, not
   only to the record.
-- **Replace the placeholder** with the step 6 model. Read from the Postgres tables (see Integration),
-  not from local files.
+- **Read the reason scores from the Postgres tables** (see Integration), not from local files.
 
 ## GA second track
 
@@ -389,9 +406,9 @@ What the GA 79 work found, for when the GA follows (details: `legacy/vote_ration
 | 3. Link + votes | Statements → vote event. Vote lists from the records reconciled with the library dataset. | 100 % of links checked; every vote difference explained. | Built (`sc/links.py`): 769 links; record and catalogue votes fully reconciled (catalogue errors in `sc/PECULIARITIES.md`). Link check pending (`links_review.csv`: 689 rows, the 655 about a draft vote first). |
 | 4. Countries | Names in the record → ISO3 / the app's country codes, as a reviewed table. | Every name mapped and checked. | Built (`sc/countries.py`): 182 names, all mapped. Reviewed (Nov 2026): the 3 PDF typos (→ CAF, KGZ, SYR) and the 21 Council-member names, the ones that reach a vote. The 158 other names (non-members) are matched automatically, not yet reviewed. |
 | 5. Position | Rules + comparison with the recorded vote of the linked event. | All mismatches reviewed; ≥97 % correct. | Built (`sc/positions.py`). Draft votes (scope): 306 of 593 member links state a position, all 306 match the recorded vote. All kinds: 316 of 702, 311 match, 0 differ, 5 `ambiguous` (one Guyana sentence about "the third amendment" in a cluster of five; reviewed, correct, see `sc/PECULIARITIES.md` 4.11). |
-| 6. Reasons | Definition + two-person pilot (~50 statements) → test set from held-out meetings (labelled without the pre-labels) → rules + NLI zero-shot baseline → LLM pre-labels, corrected → fine-tune A/B/C (see Reason model, step 5) → calibrate → threshold with a bound → active-learning rounds. | People agree with each other; lower 95 % bound of precision ≥95 % on the test set with the cheapest model. | Training labels ready (24 Nov 2026). Sentence table frozen: `reason/sentences_v1.jsonl` (`sc/sentences.py`), 9,842 sentences of 613 member statements on draft votes; train = 2025 before 1 Nov (272 statements, 4,465 sentences), dev = Nov–Dec 2025 (85, 1,312), test = 2026 (256, 4,065). Claude labels train and dev as teacher, never 2026. Label Studio tasks (`sc/labelstudio.py`, `reason/labelstudio/`): `check` 20 train statements, `check2` 10 new train statements, `test` 50 statements of 2026 (842 sentences, **S/PV.10119 first**). **Check 1** (Simon vs Claude, v0.2): kappa 0.40 → guideline **v0.3** (`sc/REASON_GUIDELINE.md`: the section 1 question is the only rule, examples not rules, Simon's decisions in the section 4 answers table). **Check 2**: Opus, Sonnet and Haiku subagents labelled it (Opus–Sonnet kappa 0.87); Simon's blind labels pending. **Pre-labels**: Sonnet subagents (`sc/label_agents.py`) labelled a seeded 70 % of 2025: 249 statements (train 190, dev 59), 4,131 sentences, 851 Reason. Against Simon on the 10 check statements that are not in the guideline: kappa 0.53 (target 0.6; small sample, his labels are v0.2). Labels and sentence table are in git (`sc/README.md`, "Reason labels"). Next: Simon labels check 2, then `test`; training setup for model A (Reason model, step 5) waits for approval. |
+| 6. Reasons | Definition + two-person pilot (~50 statements) → test set from held-out meetings (labelled without the pre-labels) → rules + NLI zero-shot baseline → LLM pre-labels, corrected → fine-tune A/B/C (see Reason model, step 5) → calibrate → threshold with a bound → active-learning rounds. | People agree with each other; lower 95 % bound of precision ≥95 % on the test set with the cheapest model. | Training labels ready (24 Nov 2026). Sentence table frozen: `reason/sentences_v1.jsonl` (`sc/sentences.py`), 9,842 sentences of 613 member statements on draft votes; train = 2025 before 1 Nov (272 statements, 4,465 sentences), dev = Nov–Dec 2025 (85, 1,312), test = 2026 (256, 4,065). Claude labels train and dev as teacher, never 2026. Label Studio tasks (`sc/labelstudio.py`, `reason/labelstudio/`): `check` 20 train statements, `check2` 10 new train statements, `test` 50 statements of 2026 (842 sentences, **S/PV.10119 first**). **Check 1** (Simon vs Claude, v0.2): kappa 0.40 → guideline **v0.3** (`sc/REASON_GUIDELINE.md`: the section 1 question is the only rule, examples not rules, Simon's decisions in the section 4 answers table). **Check 2**: Opus, Sonnet and Haiku subagents labelled it (Opus–Sonnet kappa 0.87); Simon blind (24 Nov): kappa 0.56 Opus, 0.59 Sonnet, 0.46 Haiku, 0.52 the Sonnet training labels; the models mark about 40 % more sentences (precision against Simon about 0.5, recall 0.7–0.75), mostly sentences next to the reason; guideline v0.4 (Simon's decisions on these types) tried on check 2: kappa 0.56 (recall 0.90, precision 0.47), no gain, not adopted; training labels stay v0.3. **Pre-labels**: Sonnet subagents (`sc/label_agents.py`) labelled a seeded 70 % of 2025: 249 statements (train 190, dev 59), 4,131 sentences, 851 Reason; then the other 30 % (108 statements, 1,646 sentences, 398 Reason), so all of 2025 is labelled. Against Simon on the 10 check statements that are not in the guideline: kappa 0.53 (target 0.6; small sample, his labels are v0.2). Labels and sentence table are in git (`sc/README.md`, "Reason labels"). **Model A** (`sc/reason_train.py`, torch cu126 in the `reason` dependency group): on all of 2025 (`A25-e20`) dev AP 0.68, kappa 0.53, P@1 0.83 against the Sonnet labels (70 % only: AP 0.59; zero-shot NLI 0.25); not run on test. Next: Simon labels `test`; more labels (2024), B/C, calibration. State on one page: `sc/REASON_STATUS.md`. |
 | 7. Coverage | Per vote event: statement found / none found / record not available. | A report for the team. |
-| 8. App | SC votes in `undl-ingest`, new tables, an SC view (resolution card with statements; member's SC record). Until then: a prototype reading local files. | Agreed with the `undl-ingest` owners. | Prototype built: `/sc-statements`, one fixed meeting (S/PV.10119), placeholder sentence, reads the local JSONL files (see "UI prototype"). |
+| 8. App | SC votes in `undl-ingest`, new tables, an SC view (resolution card with statements; member's SC record). Until then: a prototype reading local files. | Agreed with the `undl-ingest` owners. | Prototype built: `/sc-statements`, one fixed meeting (S/PV.10046, dev; was S/PV.10119 until it is labelled), Reason sentences from model A, reads the local JSONL files (see "UI prototype"). |
 | 9. Later | Span experiment; GA second track; more years; reason categories only if validated. | Each with its own test set. |
 
 ## Related work to reuse or compare against

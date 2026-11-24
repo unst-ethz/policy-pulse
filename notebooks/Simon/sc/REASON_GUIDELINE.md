@@ -1,6 +1,6 @@
 # Labelling guideline: stated reasons for a vote
 
-**Version 0.3 (24 Nov 2026).** Write the version into every label file. A change to a rule
+**Version 0.4 (24 Nov 2026).** Write the version into every label file. A change to a rule
 makes a new version (see the change log at the end). Plan: `../vote_rationale_decisions.md`, choices 7
 and 8, Reason model step 1. Sentences: `reason/sentences_v1.jsonl` (`sentences.py`). Tasks and
 converter: `labelstudio.py`.
@@ -8,7 +8,7 @@ converter: `labelstudio.py`.
 All examples are from the **train** split (2025, before 1 November). Do not add examples from 2026:
 2026 is the test set.
 
-v0.3 is the short version: sections 1–6 are in use. Appendix A keeps the detailed rules of v0.1. We
+v0.3 and v0.4 are the short version: sections 1–6 are in use. Appendix A keeps the detailed rules of v0.1. We
 use a rule from it only if the guideline check (section 5) shows that we disagree on that case.
 
 ## 1. The task
@@ -61,12 +61,23 @@ the sentence in its statement and ask the question. A row can look the same and 
 
 - A sentence that **judges the draft** (what the member finds good or missing in the text, what the
   negotiation changed or did not change, its own proposals) is connected by its topic. The member
-  talks about the text that it votes on, so this is usually its reason. A neutral description of the
-  text does not judge it. A complaint about a text that the member voted for argues the other way.
+  talks about the text that it votes on, so this is usually its reason, also when it repeats or sums
+  up a criticism that the member gave just before. A neutral description of the text does not judge
+  it. A complaint about a text that the member voted for argues the other way.
+- A sentence that says **why the mission, panel or measure that the draft renews or creates is
+  needed or good** (its role, what it achieves, what the new text lets it do) argues for the text.
+  When the member voted for the text or welcomes it, this is a reason, also with no "because" (UK,
+  S/PV.9860#s5:9). When the member abstained or voted against, it argues the other way (a concession,
+  China, S/PV.10030#s6:1).
 - A sentence about **the world** (the situation, facts, evidence, the member's policy) is connected
   only if the text makes the connection: in the vote sentence, or in a later sentence about the vote
   or the draft that points back to it ("for these reasons", "against this backdrop", "those
   points"). Without this, a reader can guess that it is a reason, but the member does not say so.
+  A situation that a later sentence points back to is a reason only if the text presents the draft
+  as an answer to it: the draft addresses, ends or improves that situation (Korea, S/PV.10000#s21:3–5:
+  famine, then "against this backdrop" and the draft). If the text only says that the situation shows the need for
+  something in the draft (for example, more monitoring), the sentence that says so is the reason and
+  the situation sentences are false.
 - A sentence that **only points back** ("For this reason, Denmark decided to vote against the draft
   resolution.") gives no reason itself. The sentences that it points to give the reason.
 - If no sentence gives a reason, tick **"No explicit reason"**. Do not label the best sentence that
@@ -416,3 +427,5 @@ Also in train, short answers:
 | 0.2 | 2026-11-23 | Simplified after Simon's review: intuition first, Simon's task text as section 1. One label (Reason) plus an optional Key reason (one per statement); "Reason (needs context)" removed. A sentence that only names the vote is false. Label every reason sentence; the app selects 1–3 after the model. D1: intuition, tick Hard, note `adjacent`. v0.1 rules moved to Appendix A. |
 | 0.3 | 2026-11-24 | After the first guideline check (20 train statements, kappa 0.40; Claude labelled whole argument chains, Simon labelled situation sentences with no tie). Main rule in section 3: sentences about the draft are Reason with no linking word (answers D1); sentences about the world are Reason only if a later sentence about the vote or the draft points back to them, or if they are in the vote sentence; a linking sentence is Reason only if it has content. No tie anywhere: "No explicit reason". A welcome with grounds in the same sentence is Reason. Answers from the check added to section 4. |
 | 0.3 (amended) | 2026-11-24 | Same day, before any labelling with v0.3: section 3 rewritten as examples with a "Why" column instead of case rules, after Simon's review ("no hard rules like thanks → false"). The section 1 question is the only rule; the connection test helps in unsure cases. Simon's decisions added to section 4: penholder motives are a reason (S/PV.9929#s19), a thank-you for language in the text is a reason (S/PV.10018#s8:8), a connection only to a policy is false + Hard (S/PV.10006#s12:13–16), "those points" includes S/PV.9866#s20:6, 7, 10. |
+| 0.4 | 2026-11-24 | After check 2 (Simon blind, 10 train statements, kappa 0.52–0.59 against the LLM labels; the LLMs marked about 40 % more sentences). Simon's decisions, in section 3 as text (no check 2 sentence is quoted in sections 1–4, so that check 2 stays a test): (1) a sentence that judges the draft is a reason also when it repeats a criticism just given (S/PV.10006#s17:9–10: Reason; Simon's own labels were a slip); (2) a situation that a later sentence points back to is a reason only if the text presents the draft as an answer to it (S/PV.9860#s4: 9 Reason, 7–8 false); (3) why the mission or measure that the draft renews or creates is needed or good is a reason when the member supports the text (S/PV.10030#s11:1–3 and S/PV.10009#s5:17, 26: Reason). Unchanged: a sentence that only points back to the vote ("It is also the reason we voted against", S/PV.10001#s23:5) stays false (Simon: a toss-up); pride or purpose framing of a vote (S/PV.10009#s5:0, 29) stays as section 3 says (an edge case). |
+| 0.4 (result) | 2026-11-24 | Sonnet with v0.4 on check 2: kappa 0.56 against Simon (v0.3: 0.59), recall 0.90, precision 0.47, 38 Reason (v0.3: 27). Fixes S/PV.9860#s4 and S/PV.10030#s11, but rule (3) makes Sonnet label too much in supportive statements. Not used for training labels yet (`sc/README.md`, "Guideline v0.4"). |

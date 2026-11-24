@@ -39,7 +39,7 @@ from sentences import REASON_DIR
 
 SENTENCES_VERSION = 1
 SENTENCES = REASON_DIR / f"sentences_v{SENTENCES_VERSION}.jsonl"
-GUIDELINE = "0.3"
+GUIDELINE = "0.4"
 GUIDELINE_FILE = Path(__file__).with_name("REASON_GUIDELINE.md")
 LS_DIR = REASON_DIR / "labelstudio"
 LABELS_DIR = REASON_DIR / "labels"

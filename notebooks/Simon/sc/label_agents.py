@@ -17,6 +17,11 @@ split), `2025` (train + dev). Never `test`: 2026 text does not go to Claude (pla
 check2 statements are always in the sample, because Simon's labels for them allow a comparison.
 
     python label_agents.py prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
+
+`--exclude <label file>` leaves out the statements that file already labels (the rest of a sample):
+
+    python label_agents.py prompts --set 2025 --run 2025-30-v03-sonnet-r1 \
+        --exclude agent_2025_2025-70-v03-sonnet-r1.jsonl
 """
 
 from __future__ import annotations
@@ -136,6 +141,12 @@ def cmd_prompts(args) -> None:
     data = statement_tasks(args.set)
     if args.frac < 1:
         data = sample(data, args.frac)
+    excluded = []
+    for name in args.exclude:
+        path = LABELS_DIR / name
+        done = {r["statement_id"] for r in read_jsonl(path)}
+        excluded.append({"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        data = [d for d in data if d["statement_id"] not in done]
     for d in data:
         if d.get("guideline", GUIDELINE) != GUIDELINE:
             d["guideline"] = GUIDELINE  # tasks are re-labelled under the current guideline
@@ -164,6 +175,7 @@ def cmd_prompts(args) -> None:
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "frac": args.frac,
         "seed": SEED + 3 if args.frac < 1 else None,
+        "exclude": excluded,
         "batch_size": args.batch,
         "batches": batches,
     }
@@ -255,6 +267,7 @@ def main() -> None:
     p.add_argument("--run", required=True, help="run name, e.g. check2-v03-r1")
     p.add_argument("--batch", type=int, default=5, help="statements per subagent")
     p.add_argument("--frac", type=float, default=1.0, help="seeded sample of each split")
+    p.add_argument("--exclude", action="append", default=[], help="label file: skip its statements")
     p.add_argument("--force", action="store_true")
     c = sub.add_parser("collect", help="validate the JSON files and write label rows")
     c.add_argument("--run", required=True)
