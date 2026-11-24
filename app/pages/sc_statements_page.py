@@ -1,21 +1,20 @@
 """Prototype: what Security Council members said on the record about their votes.
 
 One fixed meeting, one card per vote event, one row per Council member. The highlighted sentences
-come from the reason model (model A, notebooks/Simon/sc/reason_train.py), run offline with
-`predict`: the sentences with a score of at least 0.5 (at most 3), or else the top sentence in grey
-("Model unsure"). The quote has a gold bar (the selection accent of the Vue design tokens); an
-expander shows the full statement with the quoted sentences marked in place. The score is not
-calibrated yet (plan step 6), so the page shows it as a three-step meter, the number only on hover.
-A statement without scores falls back to the old placeholder: the sentence that states the vote,
-or else the first sentence.
+come from the reason model (model A, notebooks/Simon/sc/reason/train.py), run offline with
+`predict`: the sentences with a score of at least 0.5 (at most 3), else the top sentence in grey
+("Model unsure"). An expander shows the full statement with the quoted sentences marked. The score
+is not calibrated yet (plan step 6), so the page shows a three-step meter, the number on hover.
+A statement without scores falls back to a placeholder: the sentence that states the vote, else
+the first sentence.
 
-A dropdown selects the meeting (`?meeting=S/PV.…` in the URL); the default is S/PV.10046. It offers
-only the dev meetings (Nov–Dec 2025) with a vote and predictions: the model did not train on them.
-Train meetings would look too good, and the test meetings (2026, first S/PV.10119) stay out until
-Simon has labelled them blind; a URL with any other meeting falls back to the default.
+A dropdown selects the meeting (`?meeting=S/PV.…`). It offers only the dev meetings (Nov-Dec 2025)
+with a vote and predictions, because the model did not train on them. The test meetings (2026)
+stay out until Simon has labelled them blind. Any other meeting falls back to the default,
+S/PV.10046.
 
-Reads the JSON Lines files written by the offline pipeline in notebooks/Simon/sc, not Postgres, and
-needs no torch. They are gitignored, so on a server without them the page shows a message instead.
+The page reads the JSON Lines files of the offline pipeline in notebooks/Simon/sc, not Postgres,
+and needs no torch. The files are gitignored; without them the page shows a message.
 """
 
 import json
@@ -38,8 +37,7 @@ register_page(
 MEETING = "S/PV.10046"
 RECORD_URL = "https://docs.un.org/{symbol}"
 
-# Same rule as notebooks/Simon/sc/common.py; duplicated because the app must not import from
-# notebooks/.
+# Same rule as notebooks/Simon/sc/common.py (the app must not import from notebooks/).
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("SC_DATA_DIR", _REPO_ROOT / "data" / "sc_meeting_records"))
 # Reason model run whose `predict` output the page shows:
@@ -60,6 +58,7 @@ _TITLE_ABBREV = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|No|St)\.$")
 
 
 def _read_jsonl(name: str, keep) -> list[dict]:
+    """Returns the rows of a pipeline file for which `keep(row)` is true."""
     with open(DATA_DIR / name, encoding="utf-8") as f:
         return [row for row in map(json.loads, f) if keep(row)]
 
@@ -76,25 +75,26 @@ _INPUTS = (
 
 
 def _prediction_files() -> list[Path]:
+    """Returns the prediction files of the shown reason-model run."""
     return sorted((DATA_DIR / "reason" / "runs" / REASON_RUN).glob("predictions_*.jsonl"))
 
 
 def _inputs_stamp() -> tuple:
-    """Modification times of the pipeline outputs: a re-run of the pipeline changes the stamp,
-    so the cached meeting is read again without a server restart."""
+    """Returns the modification times of the pipeline outputs.
+
+    A pipeline re-run changes the stamp, so the cached meeting is read again without a restart.
+    """
     paths = [DATA_DIR / name for name in _INPUTS] + _prediction_files()
     return tuple((p, p.stat().st_mtime_ns if p.exists() else None) for p in paths)
 
 
-def _load_current(meeting: str) -> dict | None:
-    return _load_meeting(meeting, _inputs_stamp())
-
-
 @lru_cache(maxsize=2)
 def _dev_meetings(_stamp: tuple) -> list[dict]:
-    """The meetings the selector offers: those with a vote event and dev predictions of the run.
-    Only dev: the model trained on the train meetings, and test (2026) stays blind until Simon
-    has labelled it. One row per meeting, by date."""
+    """Returns the first vote event of each meeting that the selector offers, by date.
+
+    A meeting is offered if it has a vote event and dev predictions. Only dev: the model trained
+    on the train meetings, and test (2026) stays blind until Simon has labelled it.
+    """
     path = DATA_DIR / "reason" / "runs" / REASON_RUN / "predictions_dev.jsonl"
     try:
         with open(path, encoding="utf-8") as f:
@@ -109,7 +109,7 @@ def _dev_meetings(_stamp: tuple) -> list[dict]:
 
 
 def _meeting_label(event: dict) -> str:
-    """ "S/RES/2803 (2025) · 17 Nov 2025 · The situation in the Middle East, …" """
+    """Returns the selector label, e.g. 'S/RES/2803 (2025) · 17 Nov 2025 · The situation …'."""
     name = event.get("resolution") or event["draft"]
     y, mo, d = event["date"].split("-")
     month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[int(mo) - 1]
@@ -119,7 +119,7 @@ def _meeting_label(event: dict) -> str:
 
 @lru_cache(maxsize=12)
 def _load_meeting(meeting: str, _stamp: tuple) -> dict | None:
-    """All rows of one meeting, or None if the pipeline output is not on this machine."""
+    """Returns all rows of one meeting, or None if the pipeline output is not on this machine."""
     try:
         events = _read_jsonl("vote_events.jsonl", lambda r: r["meeting"] == meeting)
         event_ids = {e["event_id"] for e in events}
@@ -152,8 +152,7 @@ def _load_meeting(meeting: str, _stamp: tuple) -> dict | None:
 
 
 def _load_reasons(meeting: str) -> dict[str, list[dict]]:
-    """Sentences of the meeting with the model's score, by statement, in statement order. Empty
-    when the sentence table or the predictions are missing (the page then uses the placeholder)."""
+    """Returns the scored sentences of the meeting by statement, or {} without predictions."""
     prefix = f"{meeting}#"
     scores = {}
     for path in _prediction_files():
@@ -182,30 +181,37 @@ def _load_reasons(meeting: str) -> dict[str, list[dict]]:
 
 
 def _sentence_text(r: dict) -> str:
+    """Returns the sentence with normalised spaces and, for the first one, no speaker prefix."""
     text = re.sub(r"\s+", " ", r["text"]).strip()
     return _strip_speaker(text) if r["k"] == 0 else text
 
 
 def _reason_pick(sentences: list[dict]) -> tuple[set[int], float, bool]:
-    """Positions (k) of the sentences to show, the top score, and whether it passes the cut-off:
-    the sentences at or above the cut-off (at most REASON_MAX_SHOWN), else the top one."""
+    """Picks the sentences to show: those at the cut-off (at most REASON_MAX_SHOWN), else the top.
+
+    Returns:
+        The positions (k) of the sentences, the top score, and whether it passes the cut-off.
+    """
     top = sorted(sentences, key=lambda r: -r["prob"])
     shown = [r for r in top if r["prob"] >= REASON_CUTOFF][:REASON_MAX_SHOWN] or top[:1]
     return {r["k"] for r in shown}, top[0]["prob"], top[0]["prob"] >= REASON_CUTOFF
 
 
 def _plural(n: int) -> str:
+    """Returns '1 sentence' or 'n sentences'."""
     return f"{n} sentence{'' if n == 1 else 's'}"
 
 
 def _omitted(n: int, where: str) -> html.Span:
-    """ "[…]" for sentences left out; the count is in the tooltip."""
+    """Returns the "[…]" mark for left-out sentences; the count is in the tooltip."""
     return html.Span("[…]", className="sc-omit", title=f"{_plural(n)} {where}")
 
 
 def _reason_quote(sentences: list[dict], shown: set[int]) -> list:
-    """The shown sentences in statement order, as one block. Text left out before the first,
-    between two, or after the last shown sentence is marked inline with "[…]"."""
+    """Returns the shown sentences in statement order as one block.
+
+    Text left out before, between or after the shown sentences is marked inline with "[…]".
+    """
     text: list = []
     prev = sentences[0]["k"] - 1
     for r in sentences:
@@ -223,7 +229,7 @@ def _reason_quote(sentences: list[dict], shown: set[int]) -> list:
 
 
 def _full_statement(sentences: list[dict], shown: set[int], highlight: bool) -> html.Details:
-    """The whole statement by paragraph, with the shown sentences marked in place."""
+    """Returns the whole statement by paragraph, with the shown sentences marked in place."""
     paras: dict[int, list] = {}
     for r in sentences:
         text = _sentence_text(r)
@@ -247,6 +253,7 @@ _CONFIDENCE = [
 
 
 def _confidence(score: float) -> html.Span:
+    """Returns the three-step meter for the top score, labelled with words."""
     steps, label = 0, "Model unsure"
     for cut, n, text in _CONFIDENCE:
         if score >= cut:
@@ -266,16 +273,18 @@ def _confidence(score: float) -> html.Span:
 
 
 def _country_name(vote: dict) -> str:
-    """The app's name for the member (the catalogue and the record spell names differently)."""
+    """Returns the app's name for a member; the catalogue and the record spell names differently."""
     name = app_data.get_country_name(vote["ms_code"])
     return name if name != vote["ms_code"] else vote["ms_name"].title()
 
 
 def _strip_speaker(text: str) -> str:
+    """Removes a leading "Mr. Fu Cong (China) (spoke in Chinese):" from a text."""
     return _SPEAKER_PREFIX.sub("", text.strip(), count=1)
 
 
 def _first_sentence(text: str) -> str:
+    """Returns the first sentence of a text; "Mr." and similar do not end it."""
     for m in _SENTENCE_END.finditer(text):
         if not _TITLE_ABBREV.search(text[: m.start()]):
             return text[: m.start()].strip()
@@ -283,19 +292,21 @@ def _first_sentence(text: str) -> str:
 
 
 def _placeholder_sentence(statement_text: str, cue: str | None) -> str:
-    """Stand-in for the reason model: the stated-position sentence, else the first sentence."""
+    """Returns the stated-position sentence, else the first sentence (no model score)."""
     if cue:
         return _strip_speaker(cue)
     return _first_sentence(_strip_speaker(statement_text))
 
 
 def _description(event: dict) -> str:
+    """Returns the title of the draft without the catalogue's "Draft resolution […]" frame."""
     text = event.get("description") or ""
     m = re.fullmatch(r"(?:Draft resolution|Amendment)?\s*\[(.*)\]", text.strip())
     return (m.group(1) if m else text).strip() or event["draft"]
 
 
 def _vote_chip(vote: str) -> html.Span:
+    """Returns the coloured chip for a vote (Y, N, A or X)."""
     v = VOTE_MAP.get(vote, VOTE_MAP["X"])
     return html.Span(
         [html.Span(v["symbol"], className="sc-chip-symbol"), v["label"]],
@@ -307,6 +318,7 @@ def _vote_chip(vote: str) -> html.Span:
 def _statement_line(
     link: dict, statement: dict, cue: str | None, meeting: str, reasons: list[dict] | None
 ) -> html.Div:
+    """Returns one statement of a country: quote, meta line and the full statement on demand."""
     meta = ["Before the vote" if link["statement_type"] == "before" else "After the vote"]
     if statement.get("spoke_in"):
         meta.append(f"Interpreted from {statement['spoke_in']}")
@@ -343,6 +355,7 @@ def _statement_line(
 
 
 def _country_row(vote: dict, lines: list) -> html.Div:
+    """Returns the row of one Council member: its vote, its name and its statements."""
     body = lines or [html.Div("No statement found", className="sc-none")]
     return html.Div(
         [
@@ -355,6 +368,7 @@ def _country_row(vote: dict, lines: list) -> html.Div:
 
 
 def _card_header(event: dict, record: dict) -> html.Div:
+    """Returns the header of a vote card: symbols, title, outcome, totals and meeting."""
     symbols = [html.Span(event["draft"], className="sc-symbol")]
     if event.get("resolution"):
         symbols += [" → ", html.Span(event["resolution"], className="sc-symbol")]
@@ -402,6 +416,7 @@ def _card_header(event: dict, record: dict) -> html.Div:
 
 
 def _vote_card(event: dict, data: dict) -> html.Div:
+    """Returns the card of one vote event with one row per member."""
     meeting = data["record"]["symbol"]
     votes = sorted(
         (v for v in data["votes"] if v["event_id"] == event["event_id"]),
@@ -453,11 +468,12 @@ _BANNER = html.Div(
 
 
 def _outcome_term(outcome: str) -> html.Span:
+    """Returns the coloured outcome word."""
     return html.Span(_OUTCOME_LABEL[outcome], className=f"sc-outcome sc-outcome-{outcome}")
 
 
 # Charter Art. 27; the outcome itself is read from the President's announcement
-# (notebooks/Simon/sc/RULES.md, sections 1 and 3.2).
+# (notebooks/Simon/sc/ingest/RULES.md, sections 1 and 3.2).
 _OUTCOME_BANNER = html.Div(
     [
         html.B("How a Council vote is decided. "),
@@ -488,6 +504,7 @@ _OUTCOME_BANNER = html.Div(
 
 
 def _selector(meetings: list[dict], value: str) -> html.Div:
+    """Returns the meeting dropdown."""
     return html.Div(
         [
             html.Label("Resolution", htmlFor="sc-meeting", className="sc-select-label"),
@@ -512,16 +529,18 @@ def _selector(meetings: list[dict], value: str) -> html.Div:
     prevent_initial_call=True,
 )
 def _select_meeting(meeting: str | None) -> str:
+    """Puts the chosen meeting into the URL."""
     return f"?meeting={meeting}" if meeting else ""
 
 
 def layout(meeting: str | None = None, **_kwargs):
+    """Returns the page for `meeting` (a dev meeting; anything else gives the default)."""
     meetings = _dev_meetings(_inputs_stamp())
     offered = {e["meeting"] for e in meetings}
     # Anything not offered (a train or test meeting, a typo) falls back to the default.
     if meeting not in offered:
         meeting = MEETING if MEETING in offered or not offered else meetings[-1]["meeting"]
-    data = _load_current(meeting)
+    data = _load_meeting(meeting, _inputs_stamp())
     if data is None:
         return html.Div(
             [

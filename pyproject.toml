@@ -91,7 +91,7 @@ notebooks = [
     "ipykernel>=7.4.0",
     "marimo>=0.24.0",
 ]
-# Vote-rationale sentence classifier (notebooks/Simon/sc/reason_*.py), research only: not a runtime
+# Vote-rationale sentence classifier (notebooks/Simon/sc/reason/), research only: not a runtime
 # dependency, so the Docker image (`--no-dev`) leaves it out. Run with `uv run --group reason ...`;
 # a plain `uv sync` removes it again.
 reason = [

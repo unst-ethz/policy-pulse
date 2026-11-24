@@ -38,7 +38,7 @@ its vote**.
 | 1 | Show **what a delegation said on the record about its vote**: its own words, with a link to the record. No motives, no generated text. **Scope: votes on draft resolutions** (adopted, failed or vetoed); amendment and procedural votes are parsed but not shown or evaluated (see "Amendments and procedural votes"). | We can verify it, so the app can't put words in a delegation's mouth. The resolution is what readers look up. |
 | 2 | **Security Council first**: years 80–81 (2025–26). The GA follows as a second track (Janic: sessions 80/81 via transcripts; see "GA second track"). | SC records are verbatim, the explanations sit in the same meeting as the vote, the 15 members mostly speak, and the volume is small enough to check every link by hand. |
 | 3 | **Source:** the official record (`S/PV`) from documents.un.org. transcripts.un.org (`sc/{meeting no}`) only as a labelled stopgap, replaced once the record appears. Records are **versioned** (see "Provenance"). | The official record arrives about 2 weeks after the meeting, first marked "Provisional", and can still be corrected or reissued afterwards (SC rules 49–52; brief). The transcript is unofficial speech recognition. |
-| 4 | **Votes: catalogue first, record for the rest.** What was voted on, sponsors, outcome and resolution come from the library catalogue's draft records (MARC type B02); country votes from its voting data (B23) where it exists. The record supplies the order of the votes and the roll calls the catalogue lacks; where both have a roll call they are compared country by country. | Checked Nov 2026 (`sc/SOURCES.md`): the catalogue has every draft and amendment put to a vote, but voting data only for adopted resolutions and some failed drafts (catalogued later as "work in progress"). Amendments, procedural motions and most failed or vetoed drafts, often the most contested votes, have roll calls only in the record. |
+| 4 | **Votes: catalogue first, record for the rest.** What was voted on, sponsors, outcome and resolution come from the library catalogue's draft records (MARC type B02); country votes from its voting data (B23) where it exists. The record supplies the order of the votes and the roll calls the catalogue lacks; where both have a roll call they are compared country by country. | Checked Nov 2026 (`sc/ingest/SOURCES.md`): the catalogue has every draft and amendment put to a vote, but voting data only for adopted resolutions and some failed drafts (catalogued later as "work in progress"). Amendments, procedural motions and most failed or vetoed drafts, often the most contested votes, have roll calls only in the record. |
 | 5 | **Linking by the record's structure, no search.** Each record is parsed as an **ordered list of vote events**, anchored on the printed roll calls: procedural motion → vote, amendment → vote, draft → vote → outcome. Each event is matched to its catalogue draft by symbol and meeting. Statements attach to the event whose "before/after the voting" block they sit in. | The President announces each draft symbol ("I shall put to the vote the draft resolution contained in document S/YYYY/NNN"), so the link is exact. But one meeting can hold several votes (brief: S/PV.9866 has an adjournment motion and amendments, each with a roll call, before S/2025/112 → resolution 2774; some 2026 meetings vote on several separate drafts). A mention of "the resolution" nearby is not enough. The catalogue links a draft to its meeting but not to a position within it, and the speech index has no order and no before/after, so the record stays the only source for this. |
 | 6 | **Stated position by rules** ("we abstained", "voted against", "we will abstain"), checked against the recorded vote of *that event*. Every mismatch is reviewed. Not shown in the app (see the table above): a check, not data. | Cheap and transparent; mismatches show up parser and linking bugs. The reason model doesn't have to work out the vote. |
 | 7 | **Reasons = choosing whole sentences, not writing them.** A **binary** classifier: does this sentence state a reason for the delegation's vote? The whole original sentence is shown, never a clipped span. The model sees the sentence in its statement (the whole statement or its neighbours, to test), **never the vote**. "No explicit reason" is a valid answer. | Position comes from the rules (6), so the model only needs one label. Whole sentences match the product ("the delegation's exact words") and avoid an extra editorial cut. Hiding the vote stops the model from learning vote-specific shortcuts or inventing reasons that fit it (brief). |
@@ -72,7 +72,7 @@ its vote**.
    phrase it).
 6. **Countries:** names as printed → the app's ISO3 codes through a closed, fully reviewed table.
    For Council members the catalogue's voting data already gives ISO3 codes (field 967), which
-   `sc/count.py` uses; the reviewed table is still needed for non-member speakers. Seed it from
+   `sc/ingest/count.py` uses; the reviewed table is still needed for non-member speakers. Seed it from
    `member_states` (multilingual names). Unmapped names are left out and logged.
 7. **Group statements** ("on behalf of …"): flag as `collective`, store the group name, and **don't**
    copy them onto the members (membership changes over time and members sometimes vote differently).
@@ -96,7 +96,7 @@ not content:
 - They are kept apart because the record prints them back to back in one cluster, followed by one
   block of explanations. Without separate events, their roll calls and outcomes would be read as
   the draft's, and sentences about an amendment ("we voted for the third amendment") would count
-  as a position on the resolution (`sc/PECULIARITIES.md` 4.11).
+  as a position on the resolution (`sc/ingest/PECULIARITIES.md` 4.11).
 - The app shows and the plan evaluates only links to draft votes. `positions_review.md`,
   `count_report.md` and `links_review.csv` report draft votes first and the rest separately.
 - 2025–26: 5 amendments (all at S/PV.9866: 3 failed, 2 vetoed), 9 procedural votes (6 of them
@@ -111,7 +111,7 @@ not content:
   reason category (choice 15).
 - **Positions on amendments:** resolve "the third amendment presented by …" with the catalogue's
   sponsors and the order of the votes (rejected for now as fragile: one case in two years,
-  `sc/PECULIARITIES.md` 4.11).
+  `sc/ingest/PECULIARITIES.md` 4.11).
 - **A dataset the library lacks:** the catalogue has no voting data for amendments or procedural
   votes; our roll calls fill that gap and could be shared or offered back.
 - **Agenda votes as a signal:** forced procedural votes (6 in 2026) show members contesting whether
@@ -143,11 +143,11 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
    humans correct them; a corrected sample estimates how noisy the pre-labels are (brief: Pangakis &
    Wolken). LLM labels with low confidence go to humans first (research: Wang et al. 2021). The LLM
    never sees or produces anything that is shown in the app.
-   *Done (24 Nov 2026):* Claude Code Sonnet subagents (`sc/label_agents.py`, one Workflow) labelled
+   *Done (24 Nov 2026):* Claude Code Sonnet subagents (`sc/reason/label_agents.py`, one Workflow) labelled
    a seeded 70 % of 2025 with guideline v0.3, then the other 30 % (same method, `--exclude`), so all
    357 statements of 2025 have labels; Sonnet was chosen after Opus, Sonnet and Haiku labelled
    check 2. The "Hard" mark is ticked on 93 % of statements, so it can't pick cases for humans yet.
-   Numbers and decisions: `sc/README.md`, "Reason labels".
+   Numbers and decisions: `sc/reason/REASON_STATUS.md`.
 5. **Train**, in this order (research §8). Context helps: "That is why we could not support the text"
    can't be labelled alone.
    - **Baseline without training:** the NLI checkpoint used zero-shot, next to the rules.
@@ -168,7 +168,7 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
    Fine-tuning a base model takes under an hour on the laptop GPU (RTX 3070 Ti, 8 GB); inference runs
    on CPU in milliseconds.
 
-   **Training setup (approved and built 24 Nov 2026; `sc/reason_data.py`, `sc/reason_train.py`):**
+   **Training setup (approved and built 24 Nov 2026; `sc/reason/data.py`, `sc/reason/train.py`):**
    - *Dependencies:* a `reason` dependency group in `pyproject.toml` (torch, transformers,
      sentencepiece, protobuf, scikit-learn, numpy); torch from the PyTorch cu126 index on Linux and
      Windows (the laptop driver supports CUDA 12.7; newer wheels may need a newer driver), PyPI
@@ -177,8 +177,8 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
    - *Base model:* `MoritzLaurer/DeBERTa-v3-base-mnli-fever-docnli-ling-2c`, pinned to commit
      `eff31bcd5e3d26a4246264878a14e937cc5d7fc0`. Weights are not in git (Hugging Face cache);
      fine-tuned models go to `data/sc_meeting_records/reason/models/<run>/` (gitignored).
-   - *Code:* `sc/reason_data.py` (sentence table + labels → windows; train and dev only unless
-     `predict --split test`, which writes ids and scores, no text) and `sc/reason_train.py`
+   - *Code:* `sc/reason/data.py` (sentence table + labels → windows; train and dev only unless
+     `predict --split test`, which writes ids and scores, no text) and `sc/reason/train.py`
      (`train`, `predict`, `zeroshot`).
    - *Model A:* `[CLS] After the vote. [SEP] s0 [SEP] s1 [SEP] …` (header only before/after the vote,
      no delegation, no vote); a linear head on each sentence's `[SEP]`; windows ≤ 512 tokens of whole
@@ -197,8 +197,7 @@ sentence ids, so it is verbatim by construction. Model choice, training and sour
      (now the default) AP 0.59, ROC-AUC 0.83, F1@0.5 0.60, kappa 0.47 against Sonnet, P@1 0.73**.
      Then on all of 2025 (272 train statements instead of 190; `A25-e20`): on the same 85 dev
      statements **AP 0.68 (old model 0.59), kappa 0.53, P@1 0.83**; best epoch now 10–12.
-     Far from the target; next are more labels, B/C and calibration. Details: `sc/README.md`,
-     "Reason classifier".
+     Far from the target; next are more labels, B/C and calibration. Details: `sc/reason/REASON_STATUS.md`.
 6. **Calibrate and choose the threshold:** temperature scaling on dev; the threshold on a calibration
    split separate from test, with a binomial bound corrected for the thresholds tried (fixed-sequence
    testing; research §7). Report on test: lower bound of precision of positives (Clopper–Pearson),
@@ -251,7 +250,7 @@ A model change is a new run, never a silent regeneration.
 
 | Failure | Severity | Guard |
 |---|---|---|
-| Words attributed to the wrong country (speaker boundary error) | **critical** | manual check of every explanation-of-vote turn in SC 80–81; the speaker order must match; cross-check with the library's speech index (in `sc/count.py` for Council members; it caught a misparsed heading in S/PV.10098) |
+| Words attributed to the wrong country (speaker boundary error) | **critical** | manual check of every explanation-of-vote turn in SC 80–81; the speaker order must match; cross-check with the library's speech index (in `sc/ingest/count.py` for Council members; it caught a misparsed heading in S/PV.10098) |
 | Wrong country code | critical | closed, reviewed mapping table; unmapped → excluded and logged |
 | Statement linked to the wrong vote event (amendment vs draft, wrong draft in a cluster) | high | event list per meeting (choice 5); `link_scope`; position check against *that* event's vote |
 | Before-vote advocacy read as a stated position | medium | position rules separate "we will vote" from conditions and appeals; review all `differs` |
@@ -323,7 +322,7 @@ labels. S/PV.10046 is in dev, so the model did not train on it. Move back after 
   (step 6 of the Reason model). The app does not need torch. In S/PV.10046 all 16 member statements
   have a sentence at 0.78 or more.
 - **Fallback** (statement not in the sentence table or no predictions): the old placeholder, the
-  sentence in which the delegation states its vote (the cue from `sc/positions.py`), else the first
+  sentence in which the delegation states its vote (the cue from `sc/ingest/positions.py`), else the first
   sentence, in grey with "No model score". The banner says the model is an early version (top
   sentence right in about 3 of 4 statements on dev) and repeats the "diplomatic acts" note.
 
@@ -335,7 +334,7 @@ labels. S/PV.10046 is in dev, so the model did not train on it. Move back after 
   (A3) by Liberia." The sentence stays on the speaker's row only (Linking, point 7). The
   `collective` flag in `statements.jsonl` is not reliable enough for this. It is wrong in two
   directions:
-  - **Missed:** the regex in `sc/statements.py` (`ON_BEHALF`) needs a capital letter after "on
+  - **Missed:** the regex in `sc/ingest/statements.py` (`ON_BEHALF`) needs a capital letter after "on
     behalf of". Thus "on behalf of **the three** African members" does not match. About 25 A3
     statements in years 80–81 are missed, including Liberia in S/PV.10119.
   - **False:** "the resolution submitted by Bahrain on behalf of the GCC" marks France and Latvia
@@ -400,13 +399,13 @@ What the GA 79 work found, for when the GA follows (details: `legacy/vote_ration
 
 | Step | Work | Exit criterion | Status (Nov 2026) |
 |---|---|---|---|
-| 0. Fetch | MARC search `191__c:{80,81} AND 191__a:S/PV*` → PDFs from documents.un.org. Rewrite resumption symbols (`S/PV.9908 (Resumption 1)` → `S/PV.9908(Resumption1)`), add retries, store the download date, the provisional flag and a text hash; re-fetch provisional records until final. Also the catalogue's drafts, voting data and speech index. | All 297 records for 2025 and the 2026 records downloaded, or listed as missing. | Built (`sc/fetch.py`, `sc/catalog.py`). 502 of 521 records downloaded; the 19 missing are the newest meetings, not yet published. |
-| 1. Count | Vote events per year: drafts, amendments, procedural motions; unanimous, with abstentions or votes against, failed or vetoed; how many statements before and after each. | Go/no-go: is there enough material, and enough for a 2026 test set (see Reason model, step 2)? | Built (`sc/count.py`). 90 vote events (76 drafts, 5 amendments, 9 procedural); year 81: 246 member statements after a vote, 3,881 sentences (3,894 before the splitter fix of Nov 2026; the frozen table for the reason model counts 4,065 for 2026 because it also has the before-vote statements, see `sc/README.md`, "Known limits"). Go/no-go now hinges on the reason yield (step 6 pilot). |
-| 2. Parse | Speaker turns (same format as GA records), the vote-event list, "before/after the voting" blocks, "spoke in", the President's national statements, non-member speakers. | Turns, events and blocks checked by hand on 10 records, including a multi-vote meeting such as S/PV.9866. | Built (`sc/statements.py`, `sc/record.py`): 13,970 statements from 473 records (333 national statements of the President); countries from headings or, where the heading has none, the cover page. Robust-parsing pass done (Nov 2026: clean text, `phrase()`, near-miss check; next ideas in `sc/README.md`, "Robust parsing"). Hand check of 10 records pending. |
-| 3. Link + votes | Statements → vote event. Vote lists from the records reconciled with the library dataset. | 100 % of links checked; every vote difference explained. | Built (`sc/links.py`): 769 links; record and catalogue votes fully reconciled (catalogue errors in `sc/PECULIARITIES.md`). Link check pending (`links_review.csv`: 689 rows, the 655 about a draft vote first). |
-| 4. Countries | Names in the record → ISO3 / the app's country codes, as a reviewed table. | Every name mapped and checked. | Built (`sc/countries.py`): 182 names, all mapped. Reviewed (Nov 2026): the 3 PDF typos (→ CAF, KGZ, SYR) and the 21 Council-member names, the ones that reach a vote. The 158 other names (non-members) are matched automatically, not yet reviewed. |
-| 5. Position | Rules + comparison with the recorded vote of the linked event. | All mismatches reviewed; ≥97 % correct. | Built (`sc/positions.py`). Draft votes (scope): 306 of 593 member links state a position, all 306 match the recorded vote. All kinds: 316 of 702, 311 match, 0 differ, 5 `ambiguous` (one Guyana sentence about "the third amendment" in a cluster of five; reviewed, correct, see `sc/PECULIARITIES.md` 4.11). |
-| 6. Reasons | Definition + two-person pilot (~50 statements) → test set from held-out meetings (labelled without the pre-labels) → rules + NLI zero-shot baseline → LLM pre-labels, corrected → fine-tune A/B/C (see Reason model, step 5) → calibrate → threshold with a bound → active-learning rounds. | People agree with each other; lower 95 % bound of precision ≥95 % on the test set with the cheapest model. | Training labels ready (24 Nov 2026). Sentence table frozen: `reason/sentences_v1.jsonl` (`sc/sentences.py`), 9,842 sentences of 613 member statements on draft votes; train = 2025 before 1 Nov (272 statements, 4,465 sentences), dev = Nov–Dec 2025 (85, 1,312), test = 2026 (256, 4,065). Claude labels train and dev as teacher, never 2026. Label Studio tasks (`sc/labelstudio.py`, `reason/labelstudio/`): `check` 20 train statements, `check2` 10 new train statements, `test` 50 statements of 2026 (842 sentences, **S/PV.10119 first**). **Check 1** (Simon vs Claude, v0.2): kappa 0.40 → guideline **v0.3** (`sc/REASON_GUIDELINE.md`: the section 1 question is the only rule, examples not rules, Simon's decisions in the section 4 answers table). **Check 2**: Opus, Sonnet and Haiku subagents labelled it (Opus–Sonnet kappa 0.87); Simon blind (24 Nov): kappa 0.56 Opus, 0.59 Sonnet, 0.46 Haiku, 0.52 the Sonnet training labels; the models mark about 40 % more sentences (precision against Simon about 0.5, recall 0.7–0.75), mostly sentences next to the reason; guideline v0.4 (Simon's decisions on these types) tried on check 2: kappa 0.56 (recall 0.90, precision 0.47), no gain, not adopted; training labels stay v0.3. **Pre-labels**: Sonnet subagents (`sc/label_agents.py`) labelled a seeded 70 % of 2025: 249 statements (train 190, dev 59), 4,131 sentences, 851 Reason; then the other 30 % (108 statements, 1,646 sentences, 398 Reason), so all of 2025 is labelled. Against Simon on the 10 check statements that are not in the guideline: kappa 0.53 (target 0.6; small sample, his labels are v0.2). Labels and sentence table are in git (`sc/README.md`, "Reason labels"). **Model A** (`sc/reason_train.py`, torch cu126 in the `reason` dependency group): on all of 2025 (`A25-e20`) dev AP 0.68, kappa 0.53, P@1 0.83 against the Sonnet labels (70 % only: AP 0.59; zero-shot NLI 0.25); not run on test. Next: Simon labels `test`; more labels (2024), B/C, calibration. State on one page: `sc/REASON_STATUS.md`. |
+| 0. Fetch | MARC search `191__c:{80,81} AND 191__a:S/PV*` → PDFs from documents.un.org. Rewrite resumption symbols (`S/PV.9908 (Resumption 1)` → `S/PV.9908(Resumption1)`), add retries, store the download date, the provisional flag and a text hash; re-fetch provisional records until final. Also the catalogue's drafts, voting data and speech index. | All 297 records for 2025 and the 2026 records downloaded, or listed as missing. | Built (`sc/ingest/fetch.py`, `sc/ingest/catalog.py`). 502 of 521 records downloaded; the 19 missing are the newest meetings, not yet published. |
+| 1. Count | Vote events per year: drafts, amendments, procedural motions; unanimous, with abstentions or votes against, failed or vetoed; how many statements before and after each. | Go/no-go: is there enough material, and enough for a 2026 test set (see Reason model, step 2)? | Built (`sc/ingest/count.py`). 90 vote events (76 drafts, 5 amendments, 9 procedural); year 81: 246 member statements after a vote, 3,881 sentences (3,894 before the splitter fix of Nov 2026; the frozen table for the reason model counts 4,065 for 2026 because it also has the before-vote statements, see `sc/README.md`, "Known limits"). Go/no-go now hinges on the reason yield (step 6 pilot). |
+| 2. Parse | Speaker turns (same format as GA records), the vote-event list, "before/after the voting" blocks, "spoke in", the President's national statements, non-member speakers. | Turns, events and blocks checked by hand on 10 records, including a multi-vote meeting such as S/PV.9866. | Built (`sc/ingest/statements.py`, `sc/ingest/record.py`): 13,970 statements from 473 records (333 national statements of the President); countries from headings or, where the heading has none, the cover page. Robust-parsing pass done (Nov 2026: clean text, `phrase()`, near-miss check; next ideas in `sc/README.md`, "Robust parsing"). Hand check of 10 records pending. |
+| 3. Link + votes | Statements → vote event. Vote lists from the records reconciled with the library dataset. | 100 % of links checked; every vote difference explained. | Built (`sc/ingest/links.py`): 769 links; record and catalogue votes fully reconciled (catalogue errors in `sc/ingest/PECULIARITIES.md`). Link check pending (`links_review.csv`: 689 rows, the 655 about a draft vote first). |
+| 4. Countries | Names in the record → ISO3 / the app's country codes, as a reviewed table. | Every name mapped and checked. | Built (`sc/ingest/countries.py`): 182 names, all mapped. Reviewed (Nov 2026): the 3 PDF typos (→ CAF, KGZ, SYR) and the 21 Council-member names, the ones that reach a vote. The 158 other names (non-members) are matched automatically, not yet reviewed. |
+| 5. Position | Rules + comparison with the recorded vote of the linked event. | All mismatches reviewed; ≥97 % correct. | Built (`sc/ingest/positions.py`). Draft votes (scope): 306 of 593 member links state a position, all 306 match the recorded vote. All kinds: 316 of 702, 311 match, 0 differ, 5 `ambiguous` (one Guyana sentence about "the third amendment" in a cluster of five; reviewed, correct, see `sc/ingest/PECULIARITIES.md` 4.11). |
+| 6. Reasons | Definition + two-person pilot (~50 statements) → test set from held-out meetings (labelled without the pre-labels) → rules + NLI zero-shot baseline → LLM pre-labels, corrected → fine-tune A/B/C (see Reason model, step 5) → calibrate → threshold with a bound → active-learning rounds. | People agree with each other; lower 95 % bound of precision ≥95 % on the test set with the cheapest model. | Training labels ready (24 Nov 2026). Sentence table frozen: `reason/sentences_v1.jsonl` (`sc/reason/sentences.py`), 9,842 sentences of 613 member statements on draft votes; train = 2025 before 1 Nov (272 statements, 4,465 sentences), dev = Nov–Dec 2025 (85, 1,312), test = 2026 (256, 4,065). Claude labels train and dev as teacher, never 2026. Label Studio tasks (`sc/reason/labelstudio.py`, `reason/labelstudio/`): `check` 20 train statements, `check2` 10 new train statements, `test` 50 statements of 2026 (842 sentences, **S/PV.10119 first**). **Check 1** (Simon vs Claude, v0.2): kappa 0.40 → guideline **v0.3** (`sc/reason/REASON_GUIDELINE.md`: the section 1 question is the only rule, examples not rules, Simon's decisions in the section 4 answers table). **Check 2**: Opus, Sonnet and Haiku subagents labelled it (Opus–Sonnet kappa 0.87); Simon blind (24 Nov): kappa 0.56 Opus, 0.59 Sonnet, 0.46 Haiku, 0.52 the Sonnet training labels; the models mark about 40 % more sentences (precision against Simon about 0.5, recall 0.7–0.75), mostly sentences next to the reason; guideline v0.4 (Simon's decisions on these types) tried on check 2: kappa 0.56 (recall 0.90, precision 0.47), no gain, not adopted; training labels stay v0.3. **Pre-labels**: Sonnet subagents (`sc/reason/label_agents.py`) labelled a seeded 70 % of 2025: 249 statements (train 190, dev 59), 4,131 sentences, 851 Reason; then the other 30 % (108 statements, 1,646 sentences, 398 Reason), so all of 2025 is labelled. Against Simon on the 10 check statements that are not in the guideline: kappa 0.53 (target 0.6; small sample, his labels are v0.2). Labels and sentence table are in git (`sc/reason/REASON_STATUS.md`). **Model A** (`sc/reason/train.py`, torch cu126 in the `reason` dependency group): on all of 2025 (`A25-e20`) dev AP 0.68, kappa 0.53, P@1 0.83 against the Sonnet labels (70 % only: AP 0.59; zero-shot NLI 0.25); not run on test. Next: Simon labels `test`; more labels (2024), B/C, calibration. State on one page: `sc/reason/REASON_STATUS.md`. |
 | 7. Coverage | Per vote event: statement found / none found / record not available. | A report for the team. |
 | 8. App | SC votes in `undl-ingest`, new tables, an SC view (resolution card with statements; member's SC record). Until then: a prototype reading local files. | Agreed with the `undl-ingest` owners. | Prototype built: `/sc-statements`, one fixed meeting (S/PV.10046, dev; was S/PV.10119 until it is labelled), Reason sentences from model A, reads the local JSONL files (see "UI prototype"). |
 | 9. Later | Span experiment; GA second track; more years; reason categories only if validated. | Each with its own test set. |

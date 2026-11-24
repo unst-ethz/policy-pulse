@@ -1,26 +1,26 @@
-"""Step 6, labelling by Claude Code subagents (no API key needed).
+"""Step 6: label statements with Claude Code subagents (no API key needed).
 
-Each subagent gets one prompt file and nothing else: the labelling instructions, sections 1-4 of
-`REASON_GUIDELINE.md` and a batch of statements, shown exactly as Simon sees them in Label Studio
-(header + numbered sentences; no vote, no draft text, no other statements). It writes one JSON file
-per statement. `collect` validates the files and writes label rows in the same format as
-`labelstudio.py convert`, so human and subagent labels compare directly.
+Each subagent gets one prompt file and nothing else: the instructions, sections 1-4 of
+`REASON_GUIDELINE.md` and a batch of statements as Simon sees them in Label Studio. It writes one
+JSON file per statement. `collect` validates the files and writes label rows in the same format as
+`labelstudio.py convert`.
 
-    python label_agents.py prompts --set check2 --run check2-v03-r1    # writes the prompt files
+    python -m sc.reason.label_agents prompts --set check2 --run check2-v03-r1  # writes prompts
     # main session: one subagent per prompt file ("Read <file> and follow it exactly")
-    python label_agents.py collect --set check2 --run check2-v03-r1 --annotator subagent-opus
+    python -m sc.reason.label_agents collect --set check2 --run check2-v03-r1
+        --annotator subagent-opus
 
 Sets: `check`, `check2` (from the Label Studio task files), `train`, `dev` (all statements of the
-split), `2025` (train + dev). Never `test`: 2026 text does not go to Claude (plan).
+split), `2025` (train + dev). Never `test`: 2026 text does not go to Claude.
 
-`--frac 0.7` labels a seeded random sample of each split (round(frac * n) statements). The check and
-check2 statements are always in the sample, because Simon's labels for them allow a comparison.
+`--frac 0.7` labels a seeded random sample of each split. Check and check2 statements are always in
+the sample, because Simon's labels for them allow a comparison.
 
-    python label_agents.py prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
+    python -m sc.reason.label_agents prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
 
-`--exclude <label file>` leaves out the statements that file already labels (the rest of a sample):
+`--exclude <label file>` leaves out the statements that file already labels:
 
-    python label_agents.py prompts --set 2025 --run 2025-30-v03-sonnet-r1 \
+    python -m sc.reason.label_agents prompts --set 2025 --run 2025-30-v03-sonnet-r1
         --exclude agent_2025_2025-70-v03-sonnet-r1.jsonl
 """
 
@@ -35,8 +35,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import read_jsonl, write_jsonl
-from labelstudio import (
+from sc.common import read_jsonl, write_jsonl
+from sc.reason.labelstudio import (
     GUIDELINE,
     GUIDELINE_FILE,
     LABELS_DIR,
@@ -86,6 +86,10 @@ When all files are written, reply with only the list of paths.
 
 
 def guideline_core() -> str:
+    """Returns sections 1-4 of the guideline file.
+
+    Exits if the file version differs from `GUIDELINE`.
+    """
     text = GUIDELINE_FILE.read_text()
     a, b = text.index("## 1. The task"), text.index("## 5. ")
     m = re.search(r"\*\*Version ([0-9.]+)", text)
@@ -95,10 +99,12 @@ def guideline_core() -> str:
 
 
 def safe(statement_id: str) -> str:
+    """Returns a statement ID that is safe to use in a file name."""
     return statement_id.replace("/", "_").replace("#", "_")
 
 
 def statement_tasks(set_name: str) -> list[dict]:
+    """Returns the task data of every statement in a set. Exits for `test` or unknown sets."""
     if set_name in ("check", "check2"):
         return [t["data"] for t in json.loads((LS_DIR / f"{set_name}_tasks.json").read_text())]
     splits = {"train": ("train",), "dev": ("dev",), "2025": ("train", "dev")}.get(set_name)
@@ -110,7 +116,10 @@ def statement_tasks(set_name: str) -> list[dict]:
 
 
 def sample(data: list[dict], frac: float) -> list[dict]:
-    """Seeded sample of round(frac * n) statements per split; check and check2 always in."""
+    """Returns a seeded sample of round(frac * n) statements per split.
+
+    Check and check2 statements are always in the sample.
+    """
     forced = {
         t["data"]["statement_id"]
         for name in ("check", "check2")
@@ -128,12 +137,14 @@ def sample(data: list[dict], frac: float) -> list[dict]:
 
 
 def render(i: int, d: dict, out: Path) -> str:
+    """Renders one statement for the prompt file."""
     lines = [f"## Statement {i}: {d['statement_id']}", f"Output file: `{out}`", "", d["meta"], ""]
     lines += [f"{s['n']}: {s['text']}" for s in d["sentences"]]
     return "\n".join(lines) + "\n"
 
 
 def cmd_prompts(args) -> None:
+    """Writes the prompt files and the manifest of a run."""
     run_dir = RUNS_DIR / args.run
     if run_dir.exists() and not args.force:
         sys.exit(f"{run_dir} exists (--force rewrites the prompts)")
@@ -149,7 +160,7 @@ def cmd_prompts(args) -> None:
         data = [d for d in data if d["statement_id"] not in done]
     for d in data:
         if d.get("guideline", GUIDELINE) != GUIDELINE:
-            d["guideline"] = GUIDELINE  # tasks are re-labelled under the current guideline
+            d["guideline"] = GUIDELINE  # relabel under the current guideline
     core = guideline_core()
     batches = []
     for b in range(0, len(data), args.batch):
@@ -186,6 +197,7 @@ def cmd_prompts(args) -> None:
 
 
 def cmd_collect(args) -> None:
+    """Validates the subagent output files of a run and writes the label rows."""
     run_dir = RUNS_DIR / args.run
     manifest = json.loads((run_dir / "manifest.json").read_text())
     by_id = {d["statement_id"]: d for d in statement_tasks(manifest["set"])}
@@ -258,6 +270,7 @@ def cmd_collect(args) -> None:
 
 
 def main() -> None:
+    """Runs the command line."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

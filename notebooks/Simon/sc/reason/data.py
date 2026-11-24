@@ -1,45 +1,35 @@
-"""Step 6, data for the Reason sentence classifier: label file + sentence table -> token windows.
+"""Step 6: data for the Reason sentence classifier (label file + sentence table -> token windows).
 
-A statement becomes one or more windows of whole sentences (model A in vote_rationale_decisions.md):
+A statement becomes one or more windows of whole sentences (model A, see
+vote_rationale_decisions.md):
 
     [CLS] After the vote. [SEP] s0 [SEP] s1 [SEP] ... [SEP]
 
-The header says only before/after the vote (no delegation, no vote, no draft). The classifier head
-reads the `[SEP]` that closes each sentence. A window has at most `max_len` tokens; when a statement
-is longer, the next window starts about halfway into the previous one, so most sentences are seen
-twice (the model then averages their logits).
+The classifier head reads the `[SEP]` that closes each sentence. When a statement is longer than
+`max_len` tokens, the next window starts about halfway into the previous one.
 
-Labels come from one or more label files (default: the Sonnet pre-labels of all of 2025, the 70 %
-and the 30 % run; a statement must not be in two files). Only train and dev are
-loaded for training; `load_unlabelled("test")` is for `predict` and writes no text anywhere.
+Only train and dev labels are loaded. `load_unlabelled("test")` is for `predict` and writes no text.
 """
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from common import read_jsonl
-from labelstudio import LABELS_DIR, SENTENCES, load_statements
+from sc.common import read_jsonl, sha256_file
+from sc.reason.labelstudio import LABELS_DIR, SENTENCES, load_statements
 
 DEFAULT_LABELS = [
     LABELS_DIR / "agent_2025_2025-70-v03-sonnet-r1.jsonl",
     LABELS_DIR / "agent_2025_2025-30-v03-sonnet-r1.jsonl",
 ]
-MAX_SENTENCE_TOKENS = 250  # longest 2025 sentence: 165 tokens; longer ones are cut
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+MAX_SENTENCE_TOKENS = 250  # longest 2025 sentence has 165 tokens
 
 
 @dataclass
 class Statement:
+    """One statement with its sentences (and labels, if known)."""
+
     statement_id: str
     split: str
     header: str
@@ -52,6 +42,8 @@ class Statement:
 
 @dataclass
 class Window:
+    """One token window of a statement."""
+
     statement_id: str
     input_ids: list[int]
     sep_positions: list[int]  # position of the [SEP] after each sentence in this window
@@ -60,6 +52,7 @@ class Window:
 
 
 def header(statement_type: str) -> str:
+    """Return the header text for a statement type ("before" or "after")."""
     return "Before the vote." if statement_type == "before" else "After the vote."
 
 
@@ -75,7 +68,14 @@ def _statement(rows: list[dict], split: str) -> Statement:
 
 
 def load_labelled(label_files: Path | list[Path] = DEFAULT_LABELS) -> dict[str, list[Statement]]:
-    """Statements with labels, by split ("train", "dev"). Test labels are never loaded here."""
+    """Loads labelled statements by split ("train", "dev").
+
+    Test labels are never loaded here.
+
+    Raises:
+        ValueError: If a statement is in two label files, is in the test split, or has
+            unlabelled sentences.
+    """
     if isinstance(label_files, Path):
         label_files = [label_files]
     st = load_statements()
@@ -87,7 +87,7 @@ def load_labelled(label_files: Path | list[Path] = DEFAULT_LABELS) -> dict[str, 
             if source.setdefault(sid, label_file.name) != label_file.name:
                 raise ValueError(f"{sid} is in {source[sid]} and in {label_file.name}")
             by_statement.setdefault(sid, []).append(r)
-    label_file = Path(", ".join(f.name for f in label_files))  # for the messages below
+    label_file = Path(", ".join(f.name for f in label_files))  # used in error messages
     out: dict[str, list[Statement]] = {"train": [], "dev": []}
     for sid, labs in sorted(by_statement.items()):
         rows = st[sid]
@@ -106,18 +106,19 @@ def load_labelled(label_files: Path | list[Path] = DEFAULT_LABELS) -> dict[str, 
 
 
 def load_unlabelled(split: str) -> list[Statement]:
-    """All statements of a split, without labels (for `predict`)."""
+    """Loads all statements of a split without labels (for `predict`)."""
     st = load_statements()
     return [_statement(rows, split) for rows in st.values() if rows[0]["split"] == split]
 
 
 def windows(statement: Statement, tok, max_len: int = 512) -> list[Window]:
+    """Splits a statement into token windows of at most `max_len` tokens."""
     cls, sep = tok.cls_token_id, tok.sep_token_id
     head = [cls, *tok(statement.header, add_special_tokens=False)["input_ids"], sep]
     sents = [
         tok(t, add_special_tokens=False)["input_ids"][:MAX_SENTENCE_TOKENS] for t in statement.texts
     ]
-    cost = [len(s) + 1 for s in sents]  # sentence + its closing [SEP]
+    cost = [len(s) + 1 for s in sents]  # sentence + closing [SEP]
     budget = max_len - len(head)
     out, start, n = [], 0, len(sents)
     while start < n:
@@ -125,7 +126,7 @@ def windows(statement: Statement, tok, max_len: int = 512) -> list[Window]:
         while end < n and used + cost[end] <= budget:
             used += cost[end]
             end += 1
-        end = max(end, start + 1)  # cannot happen with the cut above, but always progress
+        end = max(end, start + 1)  # always make progress
         ids, seps = list(head), []
         for k in range(start, end):
             ids += sents[k] + [sep]
@@ -135,7 +136,7 @@ def windows(statement: Statement, tok, max_len: int = 512) -> list[Window]:
         out.append(Window(statement.statement_id, ids, seps, ks, labels))
         if end == n:
             break
-        # next window starts at the first sentence past half of this window's tokens
+        # next window starts at the first sentence past half of this one
         acc, nxt = 0, start
         while nxt < end and acc < used / 2:
             acc += cost[nxt]
@@ -145,4 +146,5 @@ def windows(statement: Statement, tok, max_len: int = 512) -> list[Window]:
 
 
 def sentences_table_sha() -> str:
+    """Return the SHA-256 of the sentence table."""
     return sha256_file(SENTENCES)

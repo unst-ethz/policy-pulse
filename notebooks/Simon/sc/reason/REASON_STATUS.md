@@ -1,9 +1,8 @@
 # Reason model: state of the work (24 Nov 2026)
 
-A one-page snapshot of plan step 6 (stated reasons). The detailed log, commands and every number are
-in `README.md` ("Reason labels", "Reason classifier"); the plan and the reasons for each choice are in
-`../vote_rationale_decisions.md`; the labelling rules are in `REASON_GUIDELINE.md`. Update this page
-when the state changes.
+A one-page snapshot of plan step 6 (stated reasons), with the commands to run it again. The plan and
+the reasons for each choice are in `../../vote_rationale_decisions.md`; the labelling rules are in
+`REASON_GUIDELINE.md`. Update this page when the state changes.
 
 ## In short
 
@@ -52,9 +51,42 @@ The teacher finds Simon's reasons but marks about 40 % more sentences: in long s
 statements Simon marks the 2–3 main sentences, the guideline says "label every sentence that gives a
 reason". Opus is not better than Sonnet. Check 2 is now tuning data, not a clean test.
 
+Where they disagree (sentence ids in `labels/human_check2.jsonl`):
+- The models also mark the sentences next to a reason that restate or judge it
+  (S/PV.10006#s17:9–10).
+- The models mark a description of the situation before the reason (S/PV.9860#s4:7–8) and pride or
+  solidarity framing (S/PV.10009#s5:0, 29).
+- Simon marks some features of the text that the models leave out (S/PV.10009#s5:17, 26).
+
+## How the labels were made
+
+- **Claude Code subagents, not the API** (no key needed). Each subagent gets one prompt file: the
+  instructions, guideline sections 1–4 and 5 statements as Simon sees them in Label Studio (header and
+  numbered sentences, no vote, no draft text). It writes one JSON file per statement; `collect`
+  checks the files and writes the label rows.
+- **Teacher: Sonnet.** On check 2, Opus and Sonnet agree at kappa 0.87, Haiku is further off
+  (0.71–0.72).
+- **Two runs cover all of 2025:** `2025-70-v03-sonnet-r1` (`--frac 0.7`, seed 20261126, the 30 check
+  statements always in) and `2025-30-v03-sonnet-r1` (`--exclude` the 249 statements of the first
+  run; the instruction part of the prompts is byte for byte the same). In total 72 subagents, about
+  3.7M tokens, no retries, no errors, about 3 minutes.
+- **Contamination:** the 10 statements in the answers table of guideline section 4 are in every
+  prompt, so only the other 10 check statements and check 2 measure the labels.
+- **"Hard / unsure" gives no signal:** it is ticked on 93 % of statements.
+- **Reason per statement:** median 3, maximum 18 (the guideline expects 0–5); 21–24 % of the
+  sentences are Reason.
+- **Label rows** have `sentence_id`, `statement_id`, `k`, `set`, `label` (Reason or Key reason = 1),
+  `key`, `statement_no_reason`, `statement_hard`, `note`, `annotator`, `source` (`human` / `llm` /
+  `llm-subagent`), `guideline`, `sentences_version`, `labelled_at`; agent rows also `why`, `run`,
+  `prompt_sha256`. Join to the text by `sentence_id`.
+- **In git:** `data/` is gitignored. The sentence table, the Label Studio files and the label files
+  (not `agent_runs/*/out/`, the prompt files, the PDFs or the other tables) were added with
+  `git add -f`. After a change, `git add -u` picks them up; a new file needs `-f` again.
+
 ## Models
 
-Settings (all runs): input `[CLS] <Before|After> the vote. [SEP] s0 [SEP] s1 …`, a linear head on each
+Base model: `MoritzLaurer/DeBERTa-v3-base-mnli-fever-docnli-ling-2c` (commit `eff31bcd…`, from the
+Hugging Face cache, not in git). The NLI head is dropped. Settings (all runs): input `[CLS] <Before|After> the vote. [SEP] s0 [SEP] s1 …`, a linear head on each
 `[SEP]`, windows ≤ 512 tokens with half overlap, BCE with `pos_weight`, AdamW (2e-5 encoder, 1e-4
 head), batch 4 × 2, bf16, best epoch by dev AP, 3 seeds. RTX 3070 Ti laptop GPU, about 39 s per
 epoch on all of 2025.
@@ -125,12 +157,22 @@ Seed 3 has 37 of 37 correct at ≥ 0.995 (lower bound about 92 %); the other see
 - No model output for a test meeting is shown before Simon has labelled it.
 - Every run records the label files, their SHA-256, the sentence table and the git state.
 
-## Reproduce
+## Commands
+
+Run from `notebooks/Simon`. A plain `uv sync` removes the dependency groups again.
 
 ```bash
-uv sync --group reason --group notebooks
-cd notebooks/Simon/sc
-uv run --group reason python reason_train.py train --name A25-e20 --epochs 20 --seeds 1 2 3  # default labels: both v0.3 files
-uv run --group reason python reason_train.py report --prefix A25
-uv run --group reason python reason_train.py predict --run A25-e20-s3 --split dev            # the prototype reads this
+uv sync --group reason --group notebooks                          # once
+uv run python -m sc.reason.sentences                              # check that the frozen table still matches
+uv run python -m sc.reason.labelstudio convert <export>.json --set check   # Simon's labels
+uv run python -m sc.reason.label_agents prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
+# main session: one Sonnet subagent per prompt file, as a Workflow
+uv run python -m sc.reason.label_agents collect --run 2025-70-v03-sonnet-r1 --annotator subagent-sonnet
+uv run --group reason python -m sc.reason.train zeroshot          # NLI baseline on dev
+uv run --group reason python -m sc.reason.train train --name A25-e20 --epochs 20 --seeds 1 2 3  # default labels: both v0.3 files
+uv run --group reason python -m sc.reason.train report --prefix A25
+uv run --group reason python -m sc.reason.train predict --run A25-e20-s3 --split dev            # the prototype reads this
 ```
+
+For the other 30 % of 2025, run `prompts` and `collect` again with `--exclude` and the file of the first
+run (`agent_2025_2025-70-v03-sonnet-r1.jsonl`).

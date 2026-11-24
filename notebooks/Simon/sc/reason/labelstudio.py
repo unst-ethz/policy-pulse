@@ -1,26 +1,21 @@
 """Step 6, labelling: Label Studio tasks for Simon, and the converter back to label rows.
 
-Guideline: `REASON_GUIDELINE.md` (GUIDELINE below must match its header). Sentences: the frozen
-`reason/sentences_v1.jsonl`; every label points to a `sentence_id` there.
+Guideline: `REASON_GUIDELINE.md` (`GUIDELINE` below must match its header). Sentences: the frozen
+`reason/sentences_v1.jsonl`. Every label points to a `sentence_id` there.
 
-Three task sets (plan, Reason model step 1):
-- `check`: 20 train statements (2025, before 1 Nov) for the guideline check. Simon and Claude label
-  them independently; the agreement shows whether the short guideline is enough. Half have a
-  sentence with a vote word and a reason cue (so the check sees positives), half not; at most 35
-  sentences each; statements quoted in the guideline are left out (Simon would see the answer).
-- `check2`: 10 more train statements for the second check (guideline v0.3), chosen like `check`
-  but not in `check` and not quoted in the guideline. Simon labels them blind; the subagent labeller
-  (`label_agents.py`) labels them too; the agreement decides if that labeller can do train and dev.
-  Own random seed, so adding it does not move `check` or `test`.
-- `test`: 50 statements of 2026 (the test split), labelled blind by Simon: no pre-labels, no votes.
-  All member statements of S/PV.10119 first (record order), then one random statement from each
-  other test meeting, filled up at random to 50, by date. Selected on metadata only: this script
-  never prints test text (plan: the teacher never sees 2026).
+Three task sets (rationale in vote_rationale_decisions.md):
+- `check`: 20 train statements (2025, before 1 Nov) for the guideline check. Statements quoted in
+  the guideline are left out.
+- `check2`: 10 more train statements, not in `check`, for the second check (guideline v0.3).
+  Own random seed, so it does not move `check` or `test`.
+- `test`: 50 statements of 2026 (the test split), labelled blind by Simon. Selected on metadata
+  only. This script never prints test text.
 
-Task files are written once (selection must not move once labelling starts); `--force` rewrites.
+Task files are written once, because the selection must not move once labelling starts. `--force`
+rewrites them.
 
-    python labelstudio.py tasks
-    python labelstudio.py convert EXPORT.json --set check  # "JSON" export; or check2, test
+    python -m sc.reason.labelstudio tasks
+    python -m sc.reason.labelstudio convert EXPORT.json --set check  # JSON export; or check2, test
 """
 
 from __future__ import annotations
@@ -34,8 +29,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import read_jsonl, write_jsonl
-from sentences import REASON_DIR
+from sc.common import read_jsonl, write_jsonl
+from sc.reason.sentences import REASON_DIR
 
 SENTENCES_VERSION = 1
 SENTENCES = REASON_DIR / f"sentences_v{SENTENCES_VERSION}.jsonl"
@@ -44,7 +39,7 @@ GUIDELINE_FILE = Path(__file__).with_name("REASON_GUIDELINE.md")
 LS_DIR = REASON_DIR / "labelstudio"
 LABELS_DIR = REASON_DIR / "labels"
 SEED = 20261123
-FIRST_MEETING = "S/PV.10119"  # Simon labels it first (decided Nov 2026)
+FIRST_MEETING = "S/PV.10119"  # all its test statements come first
 N_CHECK, N_CHECK2, N_TEST, MAX_CHECK_SENTENCES = 20, 10, 50, 35
 
 REASON, KEY = "Reason", "Key reason"
@@ -66,7 +61,7 @@ CONFIG = f"""<View>
 </View>
 """
 
-# Cue for the check stratification only (not a label): vote word + reason word in one sentence.
+# Only for stratifying the check sets (not a label): vote word + reason word in one sentence.
 VOTE_CUE = re.compile(
     r"\b(vot(e|ed|ing)|abstain(ed|ing)?|abstention|in favour|(could|can|did|will|would) not "
     r"support|cannot support|unable to support|support(ed)? (the|this|today’s|today's) (draft|text|"
@@ -81,10 +76,12 @@ REASON_CUE = re.compile(
 
 
 def statement_num(statement_id: str) -> int:
+    """Return the number after `#s` in a statement ID."""
     return int(statement_id.rsplit("#s", 1)[1])
 
 
 def load_statements() -> dict[str, list[dict]]:
+    """Loads the frozen sentence table as statement ID -> sentence rows ordered by `k`."""
     out: dict[str, list[dict]] = {}
     for r in read_jsonl(SENTENCES):
         out.setdefault(r["statement_id"], []).append(r)
@@ -94,12 +91,14 @@ def load_statements() -> dict[str, list[dict]]:
 
 
 def meta(r: dict) -> str:
+    """Return the one-line header Label Studio shows for a statement."""
     who = r["affiliation"] + (f" on behalf of {r['on_behalf']}" if r["on_behalf"] else "")
     when = "before the vote" if r["statement_type"] == "before" else "after the vote"
     return f"{who} · {', '.join(r['drafts'])} · {when} · {r['meeting']} · {r['date']}"
 
 
 def task(rows: list[dict], set_name: str) -> dict:
+    """Builds the Label Studio task for one statement."""
     r0 = rows[0]
     return {
         "data": {
@@ -126,6 +125,14 @@ def select_check(
     n: int = N_CHECK,
     exclude: frozenset = frozenset(),
 ) -> list[str]:
+    """Picks `n` train statement IDs, half with a vote word and a reason cue, half without.
+
+    Args:
+        st: Statements as returned by `load_statements`.
+        rng: Random generator for the pick.
+        n: Number of statements.
+        exclude: Statement IDs that must not be picked.
+    """
     quoted = set(re.findall(r"S/PV\.\d+#s\d+", GUIDELINE_FILE.read_text()))
     pool = [
         s
@@ -146,11 +153,17 @@ def select_check(
 
 
 def select_check2(st: dict[str, list[dict]], _rng: random.Random) -> list[str]:
+    """Picks the `check2` statements: like `check`, but not in it."""
     check = json.loads((LS_DIR / "check_tasks.manifest.json").read_text())["statement_ids"]
     return select_check(st, random.Random(SEED + 2), N_CHECK2, frozenset(check))
 
 
 def select_test(st: dict[str, list[dict]], rng: random.Random) -> list[str]:
+    """Picks the test statements, using metadata only.
+
+    Order: all statements of `FIRST_MEETING`, then one random statement per other test meeting,
+    then random ones up to `N_TEST`, by date.
+    """
     test = {s for s, rows in st.items() if rows[0]["split"] == "test"}
     first = sorted((s for s in test if st[s][0]["meeting"] == FIRST_MEETING), key=statement_num)
     rest = sorted(test - set(first))
@@ -165,6 +178,7 @@ def select_test(st: dict[str, list[dict]], rng: random.Random) -> list[str]:
 
 
 def cmd_tasks(args) -> None:
+    """Writes `config.xml` and the task and manifest files of each set."""
     LS_DIR.mkdir(parents=True, exist_ok=True)
     (LS_DIR / "exports").mkdir(exist_ok=True)
     (LS_DIR / "config.xml").write_text(CONFIG)
@@ -200,7 +214,11 @@ def cmd_tasks(args) -> None:
 
 
 def paragraph_index(value) -> int:
-    # The sentence index; Label Studio writes an int (older exports: a digit string).
+    """Returns a sentence index from an export value (int, whole float or digit string).
+
+    Raises:
+        ValueError: If the value is none of these.
+    """
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, int) or (isinstance(value, str) and value.isdigit()):
@@ -209,6 +227,7 @@ def paragraph_index(value) -> int:
 
 
 def cmd_convert(args) -> None:
+    """Converts a Label Studio JSON export to label rows and prints problems it finds."""
     tasks = json.loads(Path(args.export).read_text())
     frozen = {r["sentence_id"]: r for r in read_jsonl(SENTENCES)}
     manifest = json.loads((LS_DIR / f"{args.set}_tasks.manifest.json").read_text())
@@ -294,6 +313,7 @@ def cmd_convert(args) -> None:
 
 
 def main() -> None:
+    """Runs the command line."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

@@ -1,17 +1,15 @@
-"""What only the meeting record (PDF) can tell us: who was on the Council that day, the statements
-(who spoke, in which language, what they said), the order of the votes, the roll calls the catalogue
-has no voting data for, and which statements were made before / after each vote.
+"""Reads one meeting record: the Council members, the statements and the vote events.
 
 Works on the paragraphs from paragraphs.py. `read_record(paras, page1)` returns the composition,
-the statements and the vote events (each holding its before/after statements); `load_records()`
-does that for every parsed meeting. Used by count.py, statements.py, links.py.
+the statements and the vote events with their before/after statements; `load_records()` does that
+for every parsed meeting. Used by count.py, statements.py and links.py.
 
 Reading rules (vote_rationale_decisions.md, "Linking"):
-- A vote event is anchored on its roll call ("In favour:" / "Against:" / "Abstaining:"), which the
-  record prints for every vote, unanimous ones included. The President's paragraph before it says
-  what was put to the vote; the President's paragraph after it gives the result.
-- Only the President's paragraphs can open or close an event: a delegate saying "resolution 2202 was
-  adopted unanimously" is just a speech.
+- A vote event is anchored on its roll call ("In favour:", "Against:", "Abstaining:"), which the
+  record prints for every vote. The President's paragraph before it says what was put to the vote;
+  the paragraph after it gives the result.
+- Only the President's paragraphs open or close an event: a delegate who says "resolution 2202 was
+  adopted unanimously" is just speaking.
 - Votes with no Council speaker in between (amendments, then the draft) form a *cluster*.
   "Statements before the voting" attach to the cluster that follows, "statements after the
   voting" to the cluster just voted.
@@ -23,13 +21,8 @@ import re
 from collections import defaultdict
 from difflib import SequenceMatcher
 
-from common import (
-    MEETING_PARAGRAPHS,
-    MEETING_RECORDS,
-    MEETINGS,
-    natural_key,
-    read_jsonl,
-)
+from sc.common import MEETING_PARAGRAPHS, MEETING_RECORDS, MEETINGS, natural_key, read_jsonl
+from sc.ingest.countries import prefix_match
 
 LABEL_VOTE = {"in favour": "Y", "against": "N", "abstaining": "A", "abstentions": "A"}
 _NUMS = (
@@ -56,7 +49,7 @@ PROCEDURAL = re.compile(
 
 
 def _seq(text: str) -> str:
-    """Regex for a phrase in the mini-syntax of `phrase` (words joined by any whitespace)."""
+    """Returns the regex for a sequence of words in the mini-syntax of `phrase`."""
     out = ""
     for tok in re.findall(r"(?:\{[^}]*\}|\S)+", text):
         opt = re.fullmatch(r"\(([^()]+)\)", tok)
@@ -65,6 +58,7 @@ def _seq(text: str) -> str:
 
 
 def _word(tok: str) -> str:
+    """Returns the regex for one word of the mini-syntax of `phrase`."""
     out = ""
     for part in re.split(r"(\{[^}]*\}|\(\w+\)|\*)", tok):
         if part == "*":
@@ -79,14 +73,19 @@ def _word(tok: str) -> str:
 
 
 def phrase(text: str, head: str = "", tail: str = "") -> re.Pattern:
-    """A fixed wording of the record, tolerant of the small variants the UN's editors use.
+    """Compiles a fixed wording of the record, tolerant of small variants.
 
-    Mini-syntax: words match across any whitespace; `(the)` = optional word; `function(s)` =
-    optional ending; `vot*` = any ending; `{a|b c}` = alternatives (not nested). Case is ignored.
-    `head` and `tail` are raw regex (anchors, captures). Example: phrase("resume my function(s)
-    as (the) President") matches "resume my functions as President" (usual), "resume my function as
-    President" (S/PV.10137) and "resume my functions as the President" (S/PV.9954). Rules with
-    numbers or captures in the middle (results, roll calls) stay plain regex.
+    Mini-syntax: words match across any whitespace; `(the)` is an optional word; `function(s)` an
+    optional ending; `vot*` any ending; `{a|b c}` alternatives (not nested). Case is ignored.
+    Rules with numbers or captures in the middle stay plain regex.
+
+    Example: "resume my function(s) as (the) President" matches "resume my functions as
+    President", "resume my function as President" and "resume my functions as the President".
+
+    Args:
+        text: The wording in the mini-syntax.
+        head: Raw regex placed before the wording (anchors).
+        tail: Raw regex placed after the wording (captures).
     """
     if re.search(r"\{[^}]*\{", text):
         raise ValueError(f"nested braces in phrase: {text!r}")
@@ -96,10 +95,9 @@ def phrase(text: str, head: str = "", tail: str = "") -> re.Pattern:
 _EOV = "{statement(s)|explanation(s) of vote|explain their vote(s)|explain its vote(s)}"
 BEFORE_CALL = phrase(_EOV + " before the vot*")
 AFTER_CALL = phrase(_EOV + " after the vot*")
-# The President speaks for its own country. Usually "in my capacity as the representative of X";
-# at high-level meetings "a statement in my capacity as Minister for Foreign Affairs of …" or "in
-# my national capacity" (65 paragraphs, e.g. S/PV.10130): the country is then the President's,
-# from the cover page. Not "in my capacity as Chair of the … Committee" (a committee briefing).
+# The President speaks for its own country: "in my capacity as the representative of X" or, at
+# high-level meetings, "in my national capacity" (country from the cover page). Not "in my capacity
+# as Chair of the … Committee" (a committee briefing).
 NATIONAL = phrase("in my (national) capacity as (the) representative of", tail=r"\s+([^.,;]+)")
 NATIONAL_OPEN = phrase(
     "statement in my (national) capacity", tail=r"(?!\s+as\s+(?:the\s+)?Chair\b)"
@@ -108,20 +106,31 @@ RESUME = phrase("resume my function(s) as (the) President")
 FLOOR_TO_DELEGATE = phrase("give the floor to {the representative|those members|members}")
 MEETING_END = phrase("{The|This} meeting {rose|was suspended}", head="^")  # "This": S/PV.10110
 
-# Near-miss check: a paragraph that matches the loose words but not the rule is a variant the rule
-# may have missed. count.py lists them in count_report.md for a person to read; a new variant
-# found there goes into the rule above. (rule, strict, loose, kind of paragraph)
+# Near misses: a paragraph with the loose words but not the strict rule may be a variant that the
+# rule missed. count.py lists them in count_report.md. (rule, strict, loose, kind of paragraph)
 NEAR_MISS = [
-    ("national statement", (NATIONAL, NATIONAL_OPEN, phrase("in my capacity as (the) Chair")),
-     re.compile(r"\bin\W+my\W+(?:\w+\W+)?capacity\b", re.I), "presiding"),
-    ("resume as President", RESUME, re.compile(r"\bresum\w*\W+(?:\w+\W+){0,4}President", re.I),
-     "presiding"),
+    (
+        "national statement",
+        (NATIONAL, NATIONAL_OPEN, phrase("in my capacity as (the) Chair")),
+        re.compile(r"\bin\W+my\W+(?:\w+\W+)?capacity\b", re.I),
+        "presiding",
+    ),
+    (
+        "resume as President",
+        RESUME,
+        re.compile(r"\bresum\w*\W+(?:\w+\W+){0,4}President", re.I),
+        "presiding",
+    ),
     ("before the voting", BEFORE_CALL, re.compile(r"\bbefore\W+the\W+vot", re.I), "presiding"),
     ("after the voting", AFTER_CALL, re.compile(r"\bafter\W+the\W+vot", re.I), "presiding"),
     ("adopted as resolution", ADOPTED_AS, re.compile(r"\bas\W+resolution\b", re.I), "presiding"),
     ("veto", VETO, re.compile(r"\bnegative\W+votes?\b|\bveto", re.I), "presiding"),
-    ("meeting end", MEETING_END, re.compile(r"\bmeeting\W+(?:rose|was\W+suspended|adjourn)", re.I),
-     "narration"),
+    (
+        "meeting end",
+        MEETING_END,
+        re.compile(r"\bmeeting\W+(?:rose|was\W+suspended|adjourn)", re.I),
+        "narration",
+    ),
 ]
 AFFILIATION = re.compile(r"^\s*\(([^)]+)\)")
 # Roll-call labels, also when the PDF glues them to the end of a list ("…of America Against:").
@@ -135,22 +144,17 @@ SPOKE_IN = re.compile(r"\(spoke in ([^)]+)\)", re.I)
 
 
 def num(s: str | None) -> int:
+    """Returns the integer of a digit string or a number word ('two'); 0 for None."""
     return 0 if s is None else int(s) if s.isdigit() else WORD_NUM[s.lower()]
 
 
-def matches(short: str | None, full: str) -> bool:
-    """'United Kingdom' (speaker heading, catalogue) matches 'United Kingdom of Great Britain …'."""
-    return bool(short) and (
-        full.lower() == short.lower() or full.lower().startswith(short.lower() + " ")
-    )
-
-
-# --------------------------------------------------------------------------- composition
-
-
 def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
-    """From the cover page: Council members as printed, the President's country, and each
-    member's representative at this meeting ("France ……… Mr. Bonnafont")."""
+    """Reads the cover page.
+
+    Returns:
+        The Council members as printed, the President's country, and a map from each member to
+        its representative at this meeting ("France ……… Mr. Bonnafont").
+    """
     members, president, reps, mode, last, pres_name = [], None, {}, None, None, None
     for ln in (x.strip() for x in page1.splitlines()):
         dotted = re.match(r"^(.+?)\s*(?:\.\s*){3,}$", ln)
@@ -175,24 +179,26 @@ def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
 
 
 def surname(name: str) -> str:
-    """'Mr. Bonnafont' -> 'bonnafont'; 'Ms. Nancy Abdulla' -> 'abdulla'."""
+    """Returns the lower-case last word of a name: 'Ms. Nancy Abdulla' gives 'abdulla'."""
     return name.split()[-1].lower().strip(".,") if name.split() else ""
 
 
 def country_from_cover(speaker: str, reps: dict[str, str]) -> str | None:
-    """The member whose representative on the cover has this speaker's surname, if exactly one.
-    For headings without a country ("President Musar:", "Mr. Bonnafont (spoke in French):")."""
+    """Returns the member whose cover representative has the speaker's surname, if only one has.
+
+    Used for headings without a country ("President Musar:", "Mr. Bonnafont (spoke in French):").
+    """
     words = {w.lower().strip(".,") for w in speaker.split()}
     hits = [c for c, rep in reps.items() if surname(rep) in words]
     return hits[0] if len(hits) == 1 else None
 
 
-# --------------------------------------------------------------------------- turns
-
-
 def turns(paras: list[dict]) -> list[dict]:
-    """Body paragraphs tagged with their turn: `turn`, `role` (presiding/speaker), `speaker`,
-    `affiliation` and `spoke_in` (language of the original, from the speaker heading)."""
+    """Tags the body paragraphs with their speaker turn.
+
+    Adds `turn`, `role` (presiding or speaker), `speaker`, `affiliation` and `spoke_in` (the
+    language of the original, from the speaker heading) to each paragraph.
+    """
     items, turn, role, speaker, affiliation, spoke_in = [], 0, None, None, None, None
     for p in paras:
         if p["kind"] == "front matter" or p["is_footnote"]:
@@ -225,8 +231,10 @@ def turns(paras: list[dict]) -> list[dict]:
 
 
 def _affiliation(rest: str) -> str | None:
-    """'(France) (spoke in French): …' -> 'France'; '(spoke in Chinese): …' -> None.
-    Tolerates a stray colon before the bracket ('Mr. Bonnafont: (France)', S/PV.10098)."""
+    """Returns 'France' for '(France) (spoke in French): …' and None for '(spoke in Chinese): …'.
+
+    A stray colon before the bracket is tolerated ('Mr. Bonnafont: (France)', S/PV.10098).
+    """
     rest = rest.lstrip(" :")
     while m := AFFILIATION.match(rest):
         if not m.group(1).lower().startswith("spoke in"):
@@ -235,20 +243,17 @@ def _affiliation(rest: str) -> str | None:
     return None
 
 
-# --------------------------------------------------------------------------- vote events
-
-
 def vote_events(items: list[dict]) -> list[dict]:
-    """One event per roll call, with what was voted on and the announced result."""
+    """Returns one event per roll call, with what was voted on and the announced result."""
     events, i = [], 0
     while i < len(items):
         if items[i]["kind"] != "vote label":
             i += 1
             continue
         start, texts = i, []
-        # The roll call runs over the label/list paragraphs. Also part of it (PECULIARITIES.md):
-        # a label paragraph paragraphs.py didn't recognise, the list after a label glued to the
-        # end of the previous paragraph, and a list that runs on over a page break (ends in ",").
+        # The roll call spans the label and list paragraphs. It also includes (PECULIARITIES.md)
+        # a label that paragraphs.py missed, a list after a label glued to the previous paragraph,
+        # and a list that runs on over a page break (ends in ",").
         while i < len(items) and (
             items[i]["kind"] in ("vote label", "vote list")
             or (
@@ -268,7 +273,7 @@ def vote_events(items: list[dict]) -> list[dict]:
             label.lower(): [
                 n.strip() for n in names.split(",") if n.strip().lower() not in ("", "none")
             ]
-            for label, names in zip(parts[1::2], parts[2::2])
+            for label, names in zip(parts[1::2], parts[2::2], strict=True)
         }
         call = _find(
             items, range(start - 1, max(-1, start - 12), -1), VOTE_CALL, stop_at_speaker=True
@@ -290,7 +295,7 @@ def vote_events(items: list[dict]) -> list[dict]:
 
 
 def _find(items, positions, *patterns, stop_at_speaker=False) -> int | None:
-    """First President's paragraph at `positions` matching any pattern."""
+    """Returns the index of the first President's paragraph in `positions` matching a pattern."""
     for j in positions:
         it = items[j]
         if it["role"] == "presiding" and any(p.search(it["text"]) for p in patterns):
@@ -301,6 +306,7 @@ def _find(items, positions, *patterns, stop_at_speaker=False) -> int | None:
 
 
 def _describe(items, roll_start, call_idx, result_idx) -> dict:
+    """Returns type, draft, resolution, outcome, announced counts and flags of one vote event."""
     call = items[call_idx]["text"] if call_idx is not None else ""
     result = items[result_idx]["text"] if result_idx is not None else ""
     flags = [f for f, ok in (("no_vote_call", call), ("no_result", result)) if not ok]
@@ -352,19 +358,18 @@ def _describe(items, roll_start, call_idx, result_idx) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- statements
-
-
 def statements(
     items: list[dict], president: str | None = None
 ) -> tuple[list[dict], dict[int, dict]]:
-    """Cut the body into statements; return them and a map item index -> statement.
+    """Cuts the body into statements.
 
-    One statement per speaker turn; the President's turns give `presiding` statements, except the
-    part between "in my capacity as the representative of X" (or "a statement in my capacity as
-    Minister …": X = `president`, the President's country from the cover) and "I now resume my
-    functions", which is a `national` statement of X. Headings, narration and roll calls belong
-    to none.
+    One statement per speaker turn. The President's turns give `presiding` statements, except the
+    part between "in my capacity as the representative of X" and "I now resume my functions":
+    that part is a `national` statement of X (the `president` country when the wording names none).
+    Headings, narration and roll calls belong to no statement.
+
+    Returns:
+        The statements and a map from item index to statement.
     """
     out, of_item, cur, agenda = [], {}, None, None
     for j, it in enumerate(items):
@@ -406,6 +411,7 @@ def statements(
 def _new(
     out: list, it: dict, role: str, agenda: str | None, affiliation: str | None = None
 ) -> dict:
+    """Appends an empty statement to `out` and returns it."""
     s = {
         "seq": None,
         "turn": it["turn"],
@@ -424,6 +430,7 @@ def _new(
 
 
 def _extend(s: dict, j: int, it: dict, of_item: dict) -> None:
+    """Adds paragraph `it` (item index `j`) to statement `s`."""
     s["first_para"] = s["first_para"] or it["para"]
     s["last_para"] = it["para"]
     s["n_paragraphs"] += 1
@@ -432,11 +439,14 @@ def _extend(s: dict, j: int, it: dict, of_item: dict) -> None:
 
 
 def attach_statements(items: list[dict], events: list[dict], of_item: dict) -> list[dict]:
-    """Set `cluster`, `before`, `after` (statement lists) on the events; return unattached ones.
+    """Sets `cluster`, `before` and `after` (statement lists) on the events.
 
-    Only `speaker` and `national` statements are attached. State machine over the paragraphs:
-    "voting" inside a cluster, "after" once its last result is announced, "before" after the
-    President's "statements before the voting", "none" otherwise.
+    Only `speaker` and `national` statements are attached. A state machine runs over the
+    paragraphs: "voting" inside a cluster, "after" once its last result is announced, "before"
+    after the President's "statements before the voting", "none" otherwise.
+
+    Returns:
+        The statements that belong to no vote.
     """
     clusters: list[list[dict]] = []
     for ev in events:
@@ -490,12 +500,15 @@ def attach_statements(items: list[dict], events: list[dict], of_item: dict) -> l
 
 
 def _end(ev: dict) -> int:
+    """Returns the item index where an event ends (its result, else its last roll-call line)."""
     return ev["result"] if ev["result"] is not None else ev["roll_end"]
 
 
 def near_misses(items: list[dict], of_item: dict) -> list[dict]:
-    """Paragraphs that have the loose words of a rule in NEAR_MISS but don't match the rule.
-    "presiding" = the President's own remarks, not its national statements."""
+    """Returns the paragraphs that have the loose words of a NEAR_MISS rule but not its strict form.
+
+    "presiding" means the President's own remarks, not its national statements.
+    """
     out = []
     for j, it in enumerate(items):
         presiding = it["role"] == "presiding" and it["kind"] == "text"
@@ -511,13 +524,8 @@ def near_misses(items: list[dict], of_item: dict) -> list[dict]:
     return out
 
 
-# --------------------------------------------------------------------------- entry points
-
-
-def read_record(paras: list[dict], page1: str) -> dict:
-    members, president, reps = composition(page1)
-    items = turns(paras)
-    stmts, of_item = statements(items, president)
+def _set_affiliations(stmts: list[dict], members: list[str], reps: dict[str, str]) -> None:
+    """Sets `affiliation_source` and `member` on each statement, using the cover page if needed."""
     for s in stmts:
         s["affiliation_source"] = "national statement" if s["national"] else "heading"
         if s["role"] == "speaker" and not s["affiliation"]:
@@ -525,14 +533,32 @@ def read_record(paras: list[dict], page1: str) -> dict:
             s["affiliation_source"] = "cover" if s["affiliation"] else None
         elif not s["affiliation"]:
             s["affiliation_source"] = None
-        elif s["role"] == "speaker" and not any(matches(s["affiliation"], m) for m in members):
-            # A misspelt member ("Mr. Dharmadhikari (Franch)", S/PV.10137): corrected only when
-            # the cover names this speaker for that member AND the spelling is close.
+        elif s["role"] == "speaker" and not any(prefix_match(s["affiliation"], m) for m in members):
+            # A misspelt member ("Mr. Dharmadhikari (Franch)", S/PV.10137) is corrected only when
+            # the cover names this speaker for that member and the spelling is close.
             c = country_from_cover(s["speaker"], reps)
             if c and SequenceMatcher(None, s["affiliation"].lower(), c.lower()).ratio() >= 0.75:
                 s["affiliation_source"] = f"cover (heading misspelt: {s['affiliation']})"
                 s["affiliation"] = c
-        s["member"] = any(matches(s["affiliation"], m) for m in members)
+        s["member"] = any(prefix_match(s["affiliation"], m) for m in members)
+
+
+def read_record(paras: list[dict], page1: str) -> dict:
+    """Reads one meeting record.
+
+    Args:
+        paras: The paragraphs of the meeting (paragraphs.py output).
+        page1: The raw text of the cover page.
+
+    Returns:
+        A dict with `members`, `president`, `statements`, `events` (with before/after blocks),
+        `unattached` (statements of a country that belong to no vote), `speakers` and
+        `near_misses`.
+    """
+    members, president, reps = composition(page1)
+    items = turns(paras)
+    stmts, of_item = statements(items, president)
+    _set_affiliations(stmts, members, reps)
     events = vote_events(items)
     unattached = attach_statements(items, events, of_item)
     for ev in events:
@@ -551,7 +577,7 @@ def read_record(paras: list[dict], page1: str) -> dict:
 
 
 def load_records() -> list[tuple[dict, dict]]:
-    """(meeting row, read_record result) for every meeting with parsed paragraphs, in order."""
+    """Returns (meeting row, `read_record` result) for every meeting with parsed paragraphs."""
     meetings = {m["symbol"]: m for m in read_jsonl(MEETINGS)}
     paras = defaultdict(list)
     for p in read_jsonl(MEETING_PARAGRAPHS):

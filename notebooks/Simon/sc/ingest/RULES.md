@@ -150,7 +150,7 @@ and then the draft in S/PV.9866). Explanations before or after the cluster belon
 behalf of **the three** African members" (A3) does not match, and about 25 A3 statements in years
 80–81 are missed. And "the resolution submitted by Bahrain on behalf of the GCC" marks the speaker
 (France, Latvia in S/PV.10119) as a group statement, but there the phrase describes the sponsor.
-See `../vote_rationale_decisions.md`, "UI prototype", follow-ups.
+See `../../vote_rationale_decisions.md`, "UI prototype", follow-ups.
 
 ## 5. Before and after the vote (`record.py` `attach_statements`)
 

@@ -9,10 +9,39 @@ what nothing else records.
 | **Record**: the meeting's verbatim record, English PDF from documents.un.org | `fetch.py` → `paragraphs.py` → `record.py` | order of the votes, roll calls the catalogue lacks, procedural motions, Council composition, which statements came before/after which vote, the statement text |
 | **Derived** | `count.py` | ids, clusters, counts, checks |
 
-![Per step: what comes from the catalogue, what from the PDF](sources_flowchart.svg)
+```mermaid
+flowchart LR
+    classDef cat fill:#e7f0fb,stroke:#3b6fb6
+    classDef pdf fill:#fdf0e2,stroke:#c26a1f
+    classDef run fill:#f1f1f1,stroke:#555
+    classDef rev fill:#e3f3e8,stroke:#1f7a3a
 
-Per step, what the catalogue gives (left), what is read from the PDF (right) and the script that
-joins them (middle). Redraw with `python flowchart.py` after changing a step.
+    MARC[("Catalogue<br/>(MARC API)")]:::cat
+    PDF[("Meeting record PDFs")]:::pdf
+
+    MARC -->|"B03 meeting list"| fetch["fetch.py"]:::run
+    fetch -->|"downloads"| PDF
+    MARC -->|"B02 drafts, B23 votes,<br/>B22 speech index"| catalog["catalog.py"]:::run
+    PDF --> paragraphs["paragraphs.py<br/>record.py"]:::run
+    paragraphs -->|"composition, statements,<br/>vote order, roll calls"| count["count.py"]:::run
+    catalog -->|"drafts, votes"| count
+    count --> events[("vote_events<br/>event_votes")]
+    paragraphs --> statements["statements.py"]:::run
+    catalog -->|"speech index<br/>(fallback)"| statements
+    statements --> countries["countries.py"]:::run
+    countries --> names[/"country_names.csv<br/>REVIEW"/]:::rev
+    events --> links["links.py"]:::run
+    statements --> links
+    names --> links
+    links --> review1[/"links_review.csv<br/>REVIEW"/]:::rev
+    links --> positions["positions.py"]:::run
+    events --> positions
+    positions --> review2[/"positions_review.md<br/>REVIEW"/]:::rev
+    positions -.->|"step 6, not built"| reasons["reason/*"]:::run
+```
+
+Blue: from the catalogue. Orange: read from the PDF. Grey: script. Green: a person checks this file.
+Change the diagram when a step changes.
 
 ## What the catalogue has, and what it lacks
 

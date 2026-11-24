@@ -1,7 +1,7 @@
 """Cut SC meeting-record PDFs into paragraphs, in the layout of the GA 79 corpus.
 
-    uv run --with pymupdf python paragraphs.py            # all downloaded records
-    uv run --with pymupdf python paragraphs.py S/PV.9866  # just these
+    uv run --with pymupdf python -m sc.ingest.paragraphs            # all downloaded records
+    uv run --with pymupdf python -m sc.ingest.paragraphs S/PV.9866  # just these
 
 Output (JSON Lines, see README.md):
 - meeting_records.jsonl     one row per record: `symbol`, `pages` (raw text per page, untouched)
@@ -24,7 +24,7 @@ from collections import Counter
 
 import pymupdf
 
-from common import (
+from sc.common import (
     DATA_DIR,
     MEETING_PARAGRAPHS,
     MEETING_RECORDS,
@@ -122,6 +122,7 @@ def left_margin(doc: pymupdf.Document) -> float:
 
 
 def paragraphs_of(symbol: str, doc: pymupdf.Document) -> list[dict]:
+    """Returns the paragraphs of one record PDF, without running headers and footers."""
     margin = left_margin(doc)
     paras: list[dict] = []
     prev_kind = None
@@ -200,6 +201,7 @@ def paragraphs_of(symbol: str, doc: pymupdf.Document) -> list[dict]:
 
 
 def main() -> None:
+    """Cuts the downloaded PDFs into paragraphs and merges them into the JSONL files."""
     wanted = set(sys.argv[1:])
     meetings = [
         m

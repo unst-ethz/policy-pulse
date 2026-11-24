@@ -4,10 +4,10 @@ MARC search (metadata.un.org) lists the records of a Council year; the English P
 UN Official Document System (documents.un.org). Re-runs are idempotent: PDFs already on disk are
 not downloaded again, and the manifest is merged by symbol.
 
-    uv run --with pymupdf python fetch.py --subset test          # Feb 2025 + Jan 2026
-    uv run --with pymupdf python fetch.py --symbols S/PV.9866
-    uv run --with pymupdf python fetch.py --subset all --years 80 81
-    uv run --with pymupdf python fetch.py --refresh-provisional  # re-check provisional records
+    uv run --with pymupdf python -m sc.ingest.fetch --subset test          # Feb 2025 + Jan 2026
+    uv run --with pymupdf python -m sc.ingest.fetch --symbols S/PV.9866
+    uv run --with pymupdf python -m sc.ingest.fetch --subset all --years 80 81
+    uv run --with pymupdf python -m sc.ingest.fetch --refresh-provisional  # re-check provisional
 
 Output: data/sc_meeting_records/meetings.jsonl (one row per record, key `symbol`) + pdf/.
 """
@@ -24,14 +24,11 @@ from datetime import datetime, timezone
 import pymupdf
 import requests
 
-from common import (
+from sc.common import (
     MEETINGS,
-    ODS_ACCESS,
     OLD_PDF_DIR,
     PDF_DIR,
     docs_url,
-    make_session,
-    marc_search,
     meeting_number,
     natural_key,
     ods_symbol,
@@ -40,6 +37,7 @@ from common import (
     resumption,
     write_jsonl,
 )
+from sc.ingest.marc import ODS_ACCESS, make_session, marc_search
 
 # Months that make up the test subset: the multi-vote stress case S/PV.9866 is on 24 Feb 2025.
 TEST_MONTHS = ("2025-02", "2026-01")
@@ -48,6 +46,7 @@ FACT_KEYS = ("n_pages", "record_type", "provisional", "text_sha256")
 
 
 def list_records(session: requests.Session, years: list[int]) -> list[dict]:
+    """Returns one manifest row per meeting record that MARC lists for the Council years."""
     rows = []
     for year in years:
         for r in marc_search(session, f"191__c:{year} AND 191__a:S/PV*"):
@@ -69,7 +68,7 @@ def list_records(session: requests.Session, years: list[int]) -> list[dict]:
 
 
 def pdf_facts(path) -> dict:
-    """Page count, provisional flag (page-1 header) and a hash of the extracted text."""
+    """Returns the page count, the provisional flag (page-1 header) and a hash of the text."""
     with pymupdf.open(path) as doc:
         pages = [page.get_text() for page in doc]
     first = pages[0] if pages else ""
@@ -84,7 +83,7 @@ def pdf_facts(path) -> dict:
 
 
 def download(session: requests.Session, symbol: str) -> bytes | None:
-    """The English PDF of `symbol` from ODS; None if ODS has none (it then returns HTML)."""
+    """Returns the English PDF of `symbol` from ODS, or None if ODS has none (it sends HTML)."""
     resp = session.get(ODS_ACCESS, params={"s": symbol, "l": "en", "t": "pdf"}, timeout=120)
     resp.raise_for_status()
     if not resp.headers.get("content-type", "").startswith("application/pdf"):
@@ -93,7 +92,11 @@ def download(session: requests.Session, symbol: str) -> bytes | None:
 
 
 def fetch_one(session: requests.Session, row: dict, refresh: bool) -> tuple[dict, bool]:
-    """Download (or re-check) one record; returns the updated row and whether we hit the network."""
+    """Downloads or re-checks one record.
+
+    Returns:
+        The updated manifest row and whether the network was used.
+    """
     path = pdf_path(row["symbol"])
     row = {
         **row,
@@ -137,10 +140,12 @@ def fetch_one(session: requests.Session, row: dict, refresh: bool) -> tuple[dict
 
 
 def now() -> str:
+    """Returns the current UTC time as an ISO string."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def select(rows: list[dict], args) -> list[dict]:
+    """Returns the rows chosen by --symbols, --subset and --limit, in meeting order."""
     if args.symbols:
         wanted = {ods_symbol(s) for s in args.symbols}
         rows = [r for r in rows if r["symbol"] in wanted]
@@ -157,6 +162,7 @@ def select(rows: list[dict], args) -> list[dict]:
 
 
 def main() -> None:
+    """Downloads the selected records and merges them into meetings.jsonl."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

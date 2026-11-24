@@ -1,20 +1,17 @@
-"""Step 4: country names as printed in the records -> ISO3 (the app's country codes).
+"""Maps country names as printed in the records to ISO3 codes, for review by a person.
 
-The plan asks for a closed, fully reviewed table (vote_rationale_decisions.md, "Linking" 6). This
-script proposes it; a person reviews it. Every distinct name from the statements (speaker
-headings, the President's national statements) and the roll calls goes into
-`country_names.csv`, mapped in this order:
+Every distinct name from the statements and the roll calls goes into `country_names.csv`. The
+first source that knows the name wins:
 
-1. rows already marked `reviewed = yes` in the CSV (kept as they are on every re-run)
-2. MANUAL below: observers and organisations that member_states doesn't have
-3. member_states (the app's table: English names, former names, variants), exact match only
-4. the catalogue's voting data (Council members), by longest prefix ("United Kingdom" ⊂ "United
-   Kingdom of Great Britain and Northern Ireland")
+1. rows already marked `reviewed = yes` in the CSV (kept on every re-run)
+2. MANUAL: observers and organisations that member_states does not have
+3. member_states (the app's table: English names, former names, variants), exact match
+4. the catalogue's voting data (Council members), by longest prefix
 
-Unmapped names keep an empty `ms_code`; links.py and positions.py leave them out and say so.
-The module also holds the name helpers count.py, links.py and positions.py share.
+Unmapped names keep an empty `ms_code`; links.py and positions.py leave them out.
+The module also holds the name helpers that count.py, links.py and positions.py share.
 
-    uv run python countries.py      # after statements.py (and count.py for the roll calls)
+    uv run python -m sc.ingest.countries      # after statements.py and count.py
 """
 
 from __future__ import annotations
@@ -24,7 +21,7 @@ import re
 import sys
 from collections import Counter
 
-from common import (
+from sc.common import (
     CATALOG_VOTES,
     COUNTRY_NAMES,
     EVENT_VOTES,
@@ -46,32 +43,36 @@ MANUAL = {
 FIELDS = ["name", "ms_code", "kind", "method", "reviewed", "n_uses", "example"]
 
 
-# --------------------------------------------------------------------------- name helpers
-
-
 def country_key(name: str) -> str:
-    """Comparable form of a country/affiliation: 'Iran (Islamic Republic of)' and 'Islamic Republic
-    of Iran' -> 'islamic republic of iran'; 'Pakistan. Deputy Prime Minister' -> 'pakistan';
-    'the Republic of Korea' -> 'republic of korea'."""
+    """Returns a comparable lower-case form of a country name.
+
+    'Iran (Islamic Republic of)' and 'Islamic Republic of Iran' both give
+    'islamic republic of iran'; 'Pakistan. Deputy Prime Minister' gives 'pakistan'.
+    """
     name = re.sub(r"^the\s+", "", name.replace("’", "'").split(". ")[0].strip(), flags=re.I)
     m = re.fullmatch(r"(.+?) \((.+)\)", name)
     return (f"{m.group(2)} {m.group(1)}" if m else name).lower()
 
 
 def same_country(a: str, b: str) -> bool:
-    """Equal, or one is the other plus a prefix/suffix: 'Bolivia' ~ 'Plurinational State of …'."""
+    """Tells whether two names are equal or one adds a prefix or suffix to the other."""
     a, b = country_key(a), country_key(b)
     return a == b or any(x.startswith(y + " ") or x.endswith(" " + y) for x, y in ((a, b), (b, a)))
 
 
-def prefix_match(short: str, full: str) -> bool:
-    """'United Kingdom' matches 'United Kingdom of Great Britain and Northern Ireland'."""
-    return full.lower() == short.lower() or full.lower().startswith(short.lower() + " ")
+def prefix_match(short: str | None, full: str) -> bool:
+    """Tells whether `full` is `short` or starts with it, as 'United Kingdom of Great Britain …'."""
+    return bool(short) and (
+        full.lower() == short.lower() or full.lower().startswith(short.lower() + " ")
+    )
 
 
 class CountryCodes:
-    """Printed name -> ISO3 from the catalogue's voting data (upper-case short names such as
-    'UNITED KINGDOM'), matched to the record's full names by longest prefix."""
+    """Maps a printed name to ISO3 with the catalogue's voting data.
+
+    The catalogue has upper-case short names ('UNITED KINGDOM'); the longest prefix match wins.
+    Names without a match are collected in `unmapped`.
+    """
 
     def __init__(self, catalog_votes: list[dict]):
         self.names = {v["ms_name"].lower(): v["ms_code"] for r in catalog_votes for v in r["votes"]}
@@ -79,6 +80,7 @@ class CountryCodes:
         self.unmapped: set[str] = set()
 
     def __call__(self, name: str) -> str | None:
+        """Returns the ISO3 code of `name`, or None."""
         hits = [n for n in self.names if prefix_match(n, name)]
         if not hits:
             self.unmapped.add(name)
@@ -86,19 +88,24 @@ class CountryCodes:
         return self.names[max(hits, key=len)]
 
 
-def load_table() -> dict[str, str | None]:
-    """The reviewed/proposed table as {name as printed: ISO3 or None}, for links.py/positions.py."""
+def _read_table() -> list[dict]:
+    """Returns the rows of country_names.csv, or [] if it does not exist."""
     if not COUNTRY_NAMES.exists():
-        sys.exit(f"{COUNTRY_NAMES.name} missing: run countries.py first")
+        return []
     with COUNTRY_NAMES.open(encoding="utf-8") as f:
-        return {r["name"]: r["ms_code"] or None for r in csv.DictReader(f)}
+        return list(csv.DictReader(f))
 
 
-# --------------------------------------------------------------------------- step 4
+def load_table() -> dict[str, str | None]:
+    """Returns {name as printed: ISO3 or None} from country_names.csv; exits if it is missing."""
+    rows = _read_table()
+    if not rows:
+        sys.exit(f"{COUNTRY_NAMES.name} missing: run countries.py first")
+    return {r["name"]: r["ms_code"] or None for r in rows}
 
 
 def member_states() -> dict[str, str]:
-    """country_key -> ISO3 from the app's member_states table (all name variants), or {}."""
+    """Returns {country_key: ISO3} from the app's member_states table, or {} without a database."""
     try:
         sys.path.insert(0, str(REPO_ROOT))
         from app.un_data_stream.data import db  # noqa: PLC0415
@@ -118,7 +125,7 @@ def member_states() -> dict[str, str]:
 
 
 def names_in_records() -> tuple[Counter, dict[str, str]]:
-    """Every name as printed, with how often it occurs and one meeting it occurs in."""
+    """Returns every printed name with its number of uses and one meeting where it occurs."""
     uses, example = Counter(), {}
     rows = [(s["affiliation"], s["symbol"]) for s in read_jsonl(STATEMENTS) if s["affiliation"]]
     rows += [(v["ms_name"], v["event_id"].split("#")[0])
@@ -130,12 +137,10 @@ def names_in_records() -> tuple[Counter, dict[str, str]]:
 
 
 def main() -> None:
+    """Rebuilds country_names.csv, keeping the rows that a person has reviewed."""
     uses, example = names_in_records()
-    reviewed = {}
-    if COUNTRY_NAMES.exists():
-        with COUNTRY_NAMES.open(encoding="utf-8") as f:
-            reviewed = {r["name"]: r for r in csv.DictReader(f)
-                        if r["reviewed"].strip().lower() in ("yes", "y", "true", "1")}  # fmt: skip
+    yes = ("yes", "y", "true", "1")
+    reviewed = {r["name"]: r for r in _read_table() if r["reviewed"].strip().lower() in yes}
     ms_keys, catalogue = member_states(), CountryCodes(read_jsonl(CATALOG_VOTES))
 
     rows = []

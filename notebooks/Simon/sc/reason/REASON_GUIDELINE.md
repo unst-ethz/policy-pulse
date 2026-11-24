@@ -1,7 +1,7 @@
 # Labelling guideline: stated reasons for a vote
 
 **Version 0.4 (24 Nov 2026).** Write the version into every label file. A change to a rule
-makes a new version (see the change log at the end). Plan: `../vote_rationale_decisions.md`, choices 7
+makes a new version (see the change log at the end). Plan: `../../vote_rationale_decisions.md`, choices 7
 and 8, Reason model step 1. Sentences: `reason/sentences_v1.jsonl` (`sentences.py`). Tasks and
 converter: `labelstudio.py`.
 
@@ -197,7 +197,7 @@ first check. Only the decided sentences are in the table.
 - **Pre-labels (24 Nov 2026):** Claude Code subagents label with sections 1–4 of this guideline in
   their prompt (`label_agents.py`). Sonnet labelled 70 % of 2025 (train and dev). The 10 statements
   in the section 4 answers table are in every prompt, so agreement on them is no test of the
-  labels. Numbers: `README.md`, "Reason labels".
+  labels. Numbers: `REASON_STATUS.md`.
 - **Test set:** Simon labels 50 statements of 2026 blind (`test` tasks): no pre-labels, no votes,
   S/PV.10119 first.
 
@@ -217,8 +217,8 @@ first check. Only the decided sentences are in the table.
    label first. A selection over several sentences labels all of them. Tick the check marks, write
    the note, then **Submit**.
 5. Export: Export → JSON. Save the file in `data/sc_meeting_records/reason/labelstudio/exports/`.
-   Then, from `notebooks/Simon/sc`:
-   `uv run python labelstudio.py convert ../../../data/sc_meeting_records/reason/labelstudio/exports/<file>.json --set check`
+   Then, from `notebooks/Simon`:
+   `uv run python -m sc.reason.labelstudio convert ../../data/sc_meeting_records/reason/labelstudio/exports/<file>.json --set check`
    (or `--set test`). It writes `reason/labels/human_<set>.jsonl` and lists statements that look
    skipped or have two Key reasons.
 

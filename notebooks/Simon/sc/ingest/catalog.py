@@ -12,8 +12,8 @@ Three record types, found by their catalogue type code (field 089 $b) and restri
 Drafts and voting data need the full record (one request each, cached in `catalog/raw/`); the
 speech index is read from the brief search result alone.
 
-    uv run python catalog.py               # years 80 81
-    uv run python catalog.py --refresh     # re-download full records already cached
+    uv run python -m sc.ingest.catalog               # years 80 81
+    uv run python -m sc.ingest.catalog --refresh     # re-download full records already cached
 
 Output: catalog_drafts.jsonl, catalog_votes.jsonl, catalog_speeches.jsonl (see SOURCES.md).
 """
@@ -25,24 +25,22 @@ import json
 import re
 import time
 
-from common import (
+from sc.common import (
     CATALOG_DRAFTS,
     CATALOG_RAW,
     CATALOG_SPEECHES,
     CATALOG_VOTES,
-    MARC_BIBS,
-    make_session,
-    marc_search,
     natural_key,
     ods_symbol,
     write_jsonl,
 )
+from sc.ingest.marc import MARC_BIBS, make_session, marc_search
 
 PAUSE_S = 0.5
 
 
 def full_record(session, undl_id: str, refresh: bool) -> dict:
-    """The full MARC record as {tag: [field, …]}, cached on disk."""
+    """Returns the full MARC record as {tag: [field, …]}, from the disk cache if possible."""
     path = CATALOG_RAW / f"{undl_id}.json"
     if path.exists() and not refresh:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -57,7 +55,7 @@ def full_record(session, undl_id: str, refresh: bool) -> dict:
 
 
 def subfields(rec: dict, tag: str, code: str) -> list[str]:
-    """All values of subfield `code` in every `tag` field: subfields(rec, "993", "a")."""
+    """Returns the values of subfield `code` in every `tag` field of a MARC record."""
     return [
         s["value"].strip()
         for f in rec.get(tag, [])
@@ -68,16 +66,18 @@ def subfields(rec: dict, tag: str, code: str) -> list[str]:
 
 
 def first(rec: dict, tag: str, code: str) -> str | None:
+    """Returns the first value of subfield `code` in field `tag`, or None."""
     vals = subfields(rec, tag, code)
     return vals[0] if vals else None
 
 
 def clean(symbol: str) -> str:
-    """'S/RES/2774 (2025)' -> 'S/RES/2774(2025)'; meeting symbols in their ODS form."""
+    """Removes the space in 'S/RES/2774 (2025)' and puts meeting symbols in their ODS form."""
     return ods_symbol(re.sub(r"\s+(?=\()", "", symbol.strip()))
 
 
 def draft_row(rec: dict) -> dict:
+    """Returns a catalog_drafts row from the full MARC record of a draft or amendment."""
     title = " ".join(subfields(rec, "245", "a"))
     linked = [clean(s) for s in subfields(rec, "993", "a")]
     amends = re.search(r"draft resolution contained in document (S/\d{4}/\d+)", title)
@@ -98,6 +98,7 @@ def draft_row(rec: dict) -> dict:
 
 
 def vote_row(rec: dict) -> dict:
+    """Returns a catalog_votes row from the full MARC record of voting data."""
     codes = {"yes": "b", "no": "c", "abstentions": "d", "non_voting": "e", "ms": "f"}
     totals = {k: first(rec, "996", c) for k, c in codes.items()}
     resolution = first(rec, "791", "a")
@@ -127,8 +128,11 @@ def vote_row(rec: dict) -> dict:
 
 
 def brackets(title: str) -> tuple[str, list[str]]:
-    """Top-level brackets: 'Name  (Iran (Islamic Republic of)) (Group X)'
-    -> ('Name', ['Iran (Islamic Republic of)', 'Group X'])."""
+    """Splits a title into its name and its top-level brackets.
+
+    'Name  (Iran (Islamic Republic of)) (Group X)' gives
+    ('Name', ['Iran (Islamic Republic of)', 'Group X']).
+    """
     head, groups, depth, cur = "", [], 0, ""
     for ch in title:
         if ch == "(":
@@ -149,8 +153,7 @@ def brackets(title: str) -> tuple[str, list[str]]:
 
 
 def speech_row(brief: dict) -> dict:
-    """Speech index title 'Speaker  (Country) (Group or office)'
-    -> speaker, affiliation, on_behalf."""
+    """Returns a catalog_speeches row from a title 'Speaker  (Country) (Group or office)'."""
     speaker, groups = brackets(brief["title"])
     return {
         "undl_id": str(brief["_id"]),
@@ -164,6 +167,7 @@ def speech_row(brief: dict) -> dict:
 
 
 def main() -> None:
+    """Downloads the catalogue records and writes the three catalog_*.jsonl files."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

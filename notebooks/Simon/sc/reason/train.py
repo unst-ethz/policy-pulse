@@ -1,18 +1,18 @@
 """Step 6, the Reason sentence classifier (model A in vote_rationale_decisions.md).
 
-    uv run --group reason python reason_train.py zeroshot                 # NLI baseline on dev
-    uv run --group reason python reason_train.py train --name A --seeds 1 2 3
-    uv run --group reason python reason_train.py train --name smoke --limit 10 --epochs 1 --no-save
-    uv run --group reason python reason_train.py report                   # table of all runs
-    uv run --group reason python reason_train.py predict --run A-s1 --split dev
+    uv run --group reason python -m sc.reason.train zeroshot                 # NLI baseline on dev
+    uv run --group reason python -m sc.reason.train train --name A --seeds 1 2 3
+    uv run --group reason python -m sc.reason.train train --name smoke --limit 10 --epochs 1
+        --no-save
+    uv run --group reason python -m sc.reason.train report                   # table of all runs
+    uv run --group reason python -m sc.reason.train predict --run A-s1 --split dev
 
-Base model: DeBERTa-v3-base after MNLI/FEVER/DocNLI/LingNLI (2 classes), pinned to one commit. The
-weights come from the Hugging Face cache, not from git. Model A puts a linear head on the `[SEP]`
-after each sentence (windows: reason_data.py) and trains with BCE, `pos_weight` = negatives /
-positives. The best epoch is chosen by average precision on dev.
+Model A puts a linear head on the `[SEP]` after each sentence (windows: data.py) and trains
+with BCE. The base model is DeBERTa-v3-base (NLI), pinned to one commit. The best epoch is chosen by
+average precision on dev. Details: vote_rationale_decisions.md.
 
 Dev labels are the teacher's (Sonnet pre-labels), so dev measures agreement with the teacher, not
-truth; Simon's blind test labels measure truth. `predict --split test` writes ids and scores only.
+truth. `predict --split test` writes ids and scores only, never text.
 
 Outputs (data/, gitignored):
     reason/runs/<run>/config.json            args, model + commit, label file SHA-256, versions
@@ -36,18 +36,6 @@ from pathlib import Path
 import numpy as np
 import torch
 import transformers
-from common import read_jsonl, write_jsonl
-from reason_data import (
-    DEFAULT_LABELS,
-    Statement,
-    Window,
-    load_labelled,
-    load_unlabelled,
-    sentences_table_sha,
-    sha256_file,
-    windows,
-)
-from sentences import REASON_DIR
 from sklearn.metrics import (
     average_precision_score,
     cohen_kappa_score,
@@ -56,6 +44,18 @@ from sklearn.metrics import (
 )
 from torch import nn
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
+
+from sc.common import read_jsonl, sha256_file, write_jsonl
+from sc.reason.data import (
+    DEFAULT_LABELS,
+    Statement,
+    Window,
+    load_labelled,
+    load_unlabelled,
+    sentences_table_sha,
+    windows,
+)
+from sc.reason.sentences import REASON_DIR
 
 BASE_MODEL = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-docnli-ling-2c"
 BASE_REVISION = "eff31bcd5e3d26a4246264878a14e937cc5d7fc0"
@@ -79,11 +79,13 @@ class SentenceTagger(nn.Module):
         self.head = nn.Linear(encoder.config.hidden_size, 1)
 
     def forward(self, input_ids, attention_mask, batch_idx, positions):
+        """Returns one logit per sentence, read at the given [SEP] positions."""
         h = self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
         return self.head(self.drop(h[batch_idx, positions])).squeeze(-1)
 
 
 def collate(batch: list[Window], pad_id: int, device) -> dict:
+    """Pads windows into tensors; `meta` lists (statement_id, k) for each sentence."""
     width = max(len(w.input_ids) for w in batch)
     ids = torch.full((len(batch), width), pad_id, dtype=torch.long)
     mask = torch.zeros((len(batch), width), dtype=torch.long)
@@ -108,12 +110,13 @@ def collate(batch: list[Window], pad_id: int, device) -> dict:
 
 
 def autocast(device, enabled: bool):
+    """Returns a bfloat16 autocast context."""
     return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=enabled)
 
 
 @torch.no_grad()
 def score(model, wins: list[Window], tok, device, bf16: bool, bs: int = 16) -> dict:
-    """Mean logit per (statement_id, k) over all windows that hold the sentence."""
+    """Returns (mean logit, number of windows) per (statement_id, k)."""
     model.eval()
     acc: dict[tuple[str, int], list[float]] = {}
     for b in range(0, len(wins), bs):
@@ -129,6 +132,7 @@ def score(model, wins: list[Window], tok, device, bf16: bool, bs: int = 16) -> d
 
 
 def metrics(statements: list[Statement], probs: dict[str, np.ndarray]) -> dict:
+    """Returns sentence-level and statement-level metrics at threshold 0.5."""
     y = np.concatenate([s.labels for s in statements])
     p = np.concatenate([probs[s.statement_id] for s in statements])
     pred = (p >= 0.5).astype(int)
@@ -162,10 +166,12 @@ def metrics(statements: list[Statement], probs: dict[str, np.ndarray]) -> dict:
 
 
 def now() -> str:
+    """Returns the current UTC time as an ISO string."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def git_state() -> dict:
+    """Returns the git commit and whether the tree is dirty."""
     def run(*cmd):
         r = subprocess.run(["git", *cmd], capture_output=True, text=True, cwd=REASON_DIR.parent)
         return r.stdout.strip()
@@ -174,6 +180,7 @@ def git_state() -> dict:
 
 
 def versions(device) -> dict:
+    """Returns library versions and the device name."""
     return {
         "torch": torch.__version__,
         "transformers": transformers.__version__,
@@ -182,6 +189,7 @@ def versions(device) -> dict:
 
 
 def set_seed(seed: int) -> None:
+    """Seeds Python, NumPy and torch."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -189,12 +197,14 @@ def set_seed(seed: int) -> None:
 
 
 def get_device(name: str):
+    """Returns a torch device; "auto" picks CUDA if available."""
     if name == "auto":
         name = "cuda" if torch.cuda.is_available() else "cpu"
     return torch.device(name)
 
 
 def data(args) -> tuple[list[Statement], list[Statement]]:
+    """Loads the train and dev statements (first `--limit` of each, if set)."""
     sets = load_labelled([Path(f) for f in args.labels])
     train, dev = sets["train"], sets["dev"]
     if args.limit:
@@ -203,10 +213,12 @@ def data(args) -> tuple[list[Statement], list[Statement]]:
 
 
 def sigmoid(x: np.ndarray) -> np.ndarray:
+    """Returns the logistic function of x."""
     return 1 / (1 + np.exp(-x))
 
 
 def per_statement(statements: list[Statement], scored: dict) -> dict[str, np.ndarray]:
+    """Returns sentence probabilities per statement from `score` output."""
     return {
         s.statement_id: sigmoid(
             np.array([scored[(s.statement_id, k)][0] for k in range(len(s.texts))])
@@ -220,6 +232,7 @@ def per_statement(statements: list[Statement], scored: dict) -> dict[str, np.nda
 
 @torch.no_grad()
 def cmd_zeroshot(args) -> None:
+    """Scores dev with the NLI model, without training, and writes a run."""
     device = get_device(args.device)
     _, dev = data(args)
     tok = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
@@ -273,6 +286,7 @@ def cmd_zeroshot(args) -> None:
 
 
 def prediction_rows(statements: list[Statement], probs: dict, scored: dict | None, run: str):
+    """Yields one prediction row per sentence. Rows hold no text."""
     for s in statements:
         for k, sid in enumerate(s.sentence_ids):
             row = {
@@ -290,7 +304,7 @@ def prediction_rows(statements: list[Statement], probs: dict, scored: dict | Non
                 "run": run,
                 "base_model": BASE_MODEL,
                 "base_revision": BASE_REVISION,
-                "threshold": None,  # chosen in step 6 (calibration), not here
+                "threshold": None,  # set in calibration, not here
                 "text_sha256": s.text_sha256[k],
             }
             yield row
@@ -300,6 +314,7 @@ def prediction_rows(statements: list[Statement], probs: dict, scored: dict | Non
 
 
 def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> dict:
+    """Trains one seed, writes the run files and returns the metrics of the best dev epoch."""
     run = f"{args.name}-s{seed}"
     run_dir = RUNS_DIR / run
     if (run_dir / "metrics.jsonl").exists() and not args.force:
@@ -468,6 +483,7 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
 
 
 def cmd_train(args) -> None:
+    """Trains one run per seed and prints the best epoch of each."""
     train, dev = data(args)
     best = {seed: train_one(args, seed, train, dev) for seed in args.seeds}
     print_table({f"{args.name}-s{s}": m for s, m in best.items()})
@@ -477,6 +493,7 @@ def cmd_train(args) -> None:
 
 
 def load_model(run: str, device):
+    """Returns (model, tokenizer, info) of a saved run."""
     d = MODELS_DIR / run
     info = json.loads((d / "reason_model.json").read_text())
     tok = AutoTokenizer.from_pretrained(d / "encoder")
@@ -488,7 +505,7 @@ def load_model(run: str, device):
 
 
 def cmd_predict(args) -> None:
-    """Scores for every sentence of a split. Rows hold ids and scores only, never text."""
+    """Scores every sentence of a split. Rows hold IDs and scores only, never text."""
     device = get_device(args.device)
     model, tok, info = load_model(args.run, device)
     statements = load_unlabelled(args.split)
@@ -516,6 +533,7 @@ COLS = [
 
 
 def print_table(best: dict[str, dict]) -> None:
+    """Prints one row of metrics per run."""
     print(f"{'run':24s} {'ep':>3s} " + " ".join(f"{c.replace('@0.5', ''):>8s}" for c in COLS))
     for run, m in best.items():
         cells = " ".join(f"{m[c]:8.3f}" if m.get(c) is not None else f"{'-':>8s}" for c in COLS)
@@ -523,6 +541,7 @@ def print_table(best: dict[str, dict]) -> None:
 
 
 def cmd_report(args) -> None:
+    """Prints the best epoch of each run and the mean and SD over seeds."""
     best = {}
     for d in sorted(RUNS_DIR.glob(f"{args.prefix}*")):
         hist = read_jsonl(d / "metrics.jsonl")
@@ -550,6 +569,7 @@ def cmd_report(args) -> None:
 
 
 def main() -> None:
+    """Runs the command line."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
