@@ -1,0 +1,96 @@
+{
+ "version": 1,
+ "created_at": "2026-11-23T14:34:49+00:00",
+ "sha256": "85b90a065cbd86a7ea5e3dd00323a8d011531a51a71d821bcfe7aa4d050fc9f8",
+ "n_sentences": 9842,
+ "splitter_version": "1",
+ "rules": {
+  "scope": "member statements linked to a draft vote",
+  "dev_from": "2025-11-01",
+  "test_year": 81,
+  "abbreviations": [
+   "amb",
+   "approx",
+   "art",
+   "arts",
+   "cf",
+   "ch",
+   "col",
+   "dr",
+   "e.g",
+   "fig",
+   "gen",
+   "h.e",
+   "i.e",
+   "jr",
+   "lt",
+   "mr",
+   "mrs",
+   "ms",
+   "no",
+   "nos",
+   "op",
+   "p",
+   "para",
+   "paras",
+   "pp",
+   "prof",
+   "sect",
+   "sr",
+   "st",
+   "u.k",
+   "u.n",
+   "u.s",
+   "v",
+   "vol",
+   "vs"
+  ]
+ },
+ "inputs": {
+  "statements.jsonl": "6b3443becfd8e8d039d54f5721b33ad60d02341aa68c3a3822d2ea6ad3131fef",
+  "statement_links.jsonl": "342f7e6be6e12ca42e84f1fa861e0a8a84d906a56829a834fe2b8edf09ec17d6"
+ },
+ "counts": {
+  "train": {
+   "meetings": 29,
+   "statements": 272,
+   "sentences": 4465,
+   "before_vote_statements": 17,
+   "group_statements": 4
+  },
+  "dev": {
+   "meetings": 12,
+   "statements": 85,
+   "sentences": 1312,
+   "before_vote_statements": 5,
+   "group_statements": 4
+  },
+  "test": {
+   "meetings": 25,
+   "statements": 256,
+   "sentences": 4065,
+   "before_vote_statements": 10,
+   "group_statements": 12
+  }
+ },
+ "problems": {
+  "no speaker prefix (kept whole text)": 38
+ },
+ "checks": {
+  "ends_with_abbreviation": [],
+  "starts_lowercase": [],
+  "n_starts_lowercase": 0,
+  "over_100_words": [
+   "S/PV.9866#s8:9",
+   "S/PV.9929#s18:9",
+   "S/PV.9989#s11:7",
+   "S/PV.10046#s12:3",
+   "S/PV.10046#s20:40"
+  ],
+  "under_3_words": {
+   "We tried.": 1,
+   "Thank God.": 1
+  },
+  "n_under_3_words": 2
+ }
+}

@@ -1,0 +1,32 @@
+{
+ "run": "check2-v03-r1",
+ "set": "check2",
+ "guideline": "0.3",
+ "sentences_version": 1,
+ "created": "2026-11-24T09:25:27+00:00",
+ "batch_size": 5,
+ "batches": [
+  {
+   "prompt": "/home/simon/src/un-ethz/policy-pulse/data/sc_meeting_records/reason/labels/agent_runs/check2-v03-r1/batch_000.md",
+   "sha256": "5a64f96906fe22cf80db71c82874ebb72ddf7f97750ec63236c6a3db8a896cb9",
+   "statement_ids": [
+    "S/PV.9860#s4",
+    "S/PV.9880#s4",
+    "S/PV.9993#s4",
+    "S/PV.10000#s13",
+    "S/PV.10001#s13"
+   ]
+  },
+  {
+   "prompt": "/home/simon/src/un-ethz/policy-pulse/data/sc_meeting_records/reason/labels/agent_runs/check2-v03-r1/batch_001.md",
+   "sha256": "35a2bfa762a348e7d295fcf65b2f75068d1c1b166e7fdb8542adbe8f48350a82",
+   "statement_ids": [
+    "S/PV.10001#s23",
+    "S/PV.10006#s17",
+    "S/PV.10009#s5",
+    "S/PV.10028#s15",
+    "S/PV.10030#s11"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1202" viewBox="0 0 1320 1202" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#222222">
+<defs><marker id="ac26a1f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c26a1f"/></marker><marker id="a555555" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555555"/></marker><marker id="abbbbbb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#bbbbbb"/></marker><marker id="a3b6fb6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3b6fb6"/></marker></defs>
+<rect width="1320" height="1202" fill="#ffffff"/>
+<text x="660.0" y="38" text-anchor="middle" font-size="20" font-weight="bold">SC pipeline: what comes from structured data, what from the PDF</text>
+<rect x="140" y="64" width="380" height="48" rx="8" fill="#3b6fb6"/>
+<text x="330.0" y="85" text-anchor="middle" fill="#ffffff" font-weight="bold" font-size="15">Catalogue (structured)</text>
+<text x="330.0" y="103" text-anchor="middle" fill="#ffffff">UN library MARC API</text>
+<rect x="565" y="64" width="330" height="48" rx="8" fill="#555555"/>
+<text x="730.0" y="85" text-anchor="middle" fill="#ffffff" font-weight="bold" font-size="15">Scripts and outputs</text>
+<text x="730.0" y="103" text-anchor="middle" fill="#ffffff">joins, checks, tables</text>
+<rect x="940" y="64" width="360" height="48" rx="8" fill="#c26a1f"/>
+<text x="1120.0" y="85" text-anchor="middle" fill="#ffffff" font-weight="bold" font-size="15">Meeting record PDF (text)</text>
+<text x="1120.0" y="103" text-anchor="middle" fill="#ffffff">documents.un.org, S/PV.…</text>
+<text x="20" y="174.0" font-weight="bold" font-size="14">Step 0</text>
+<text x="20" y="191.0">Fetch</text>
+<rect x="140" y="138" width="380" height="76" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="163">Meeting list (record type B03):</text>
+<text x="152" y="180">symbol, date, title, agenda</text>
+<rect x="565" y="138" width="330" height="76" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="163" font-weight="bold">fetch.py</text>
+<text x="577" y="180">downloads the PDFs →</text>
+<text x="577" y="197">→ meetings.jsonl, pdf/</text>
+<rect x="940" y="138" width="360" height="76" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="163">Downloaded PDF: provisional or final,</text>
+<text x="952" y="180">page count, text hash</text>
+<line x1="520" y1="176.0" x2="561" y2="176.0" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="895" y1="176.0" x2="936" y2="176.0" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<text x="20" y="284.5" font-weight="bold" font-size="14">Step 0</text>
+<text x="20" y="301.5">Catalogue</text>
+<rect x="140" y="240" width="380" height="93" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="265">Drafts and amendments (B02): title, sponsors,</text>
+<text x="152" y="282">amends, meeting, resolution, veto marker</text>
+<text x="152" y="299">Voting data (B23): votes per country</text>
+<text x="152" y="316">Speech index (B22): who spoke at which meeting</text>
+<rect x="565" y="240" width="330" height="93" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="265" font-weight="bold">catalog.py</text>
+<text x="577" y="282">→ catalog_drafts / _votes / _speeches</text>
+<rect x="940" y="240" width="360" height="93" rx="8" fill="#ffffff" stroke="#bbbbbb" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="952" y="265">(nothing)</text>
+<line x1="520" y1="286.5" x2="561" y2="286.5" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="730.0" y1="214" x2="730.0" y2="236" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="412.0" font-weight="bold" font-size="14">Read</text>
+<text x="20" y="429.0">the PDF</text>
+<rect x="140" y="359" width="380" height="110" rx="8" fill="#ffffff" stroke="#bbbbbb" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="152" y="384">(nothing)</text>
+<rect x="565" y="359" width="330" height="110" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="384" font-weight="bold">paragraphs.py + record.py</text>
+<text x="577" y="401">text reading, no join</text>
+<text x="577" y="418">→ meeting_paragraphs</text>
+<rect x="940" y="359" width="360" height="110" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="384">Fonts and positions → paragraphs</text>
+<text x="952" y="401">Cover page: 15 members, President,</text>
+<text x="952" y="418">representatives</text>
+<text x="952" y="435">Speaker headings and statement text</text>
+<text x="952" y="452">Call to vote → roll call → result</text>
+<line x1="940" y1="414.0" x2="899" y2="414.0" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="333" x2="730.0" y2="355" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="539.5" font-weight="bold" font-size="14">Step 1</text>
+<text x="20" y="556.5">Count</text>
+<rect x="140" y="495" width="380" height="93" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="520">What was voted on: kind, title, sponsors</text>
+<text x="152" y="537">Resolution number</text>
+<text x="152" y="554">Votes per country where voting data</text>
+<text x="152" y="571">exists (70 of 90 votes)</text>
+<rect x="565" y="495" width="330" height="93" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="520" font-weight="bold">count.py</text>
+<text x="577" y="537">JOIN on draft + meeting</text>
+<text x="577" y="554">→ vote_events, event_votes</text>
+<text x="577" y="571">cross-checks → count_report.md</text>
+<rect x="940" y="495" width="360" height="93" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="520">Order of the votes in the meeting</text>
+<text x="952" y="537">Outcome as announced</text>
+<text x="952" y="554">Roll calls the catalogue lacks: amendments,</text>
+<text x="952" y="571">procedural votes, failed drafts (20 of 90)</text>
+<line x1="520" y1="541.5" x2="561" y2="541.5" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="940" y1="541.5" x2="899" y2="541.5" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="469" x2="730.0" y2="491" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="658.5" font-weight="bold" font-size="14">Step 2</text>
+<text x="20" y="675.5">Parse</text>
+<rect x="140" y="614" width="380" height="93" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="639">Speech index: group statement</text>
+<text x="152" y="656">(only as a fallback)</text>
+<rect x="565" y="614" width="330" height="93" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="639" font-weight="bold">statements.py</text>
+<text x="577" y="656">→ statements.jsonl</text>
+<rect x="940" y="614" width="360" height="93" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="639">Speaker, country, “spoke in”, text</text>
+<text x="952" y="656">“on behalf of &lt;group&gt;”</text>
+<text x="952" y="673">Country from the cover page when</text>
+<text x="952" y="690">the heading has none</text>
+<line x1="520" y1="660.5" x2="561" y2="660.5" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="940" y1="660.5" x2="899" y2="660.5" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="588" x2="730.0" y2="610" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="769.0" font-weight="bold" font-size="14">Step 4</text>
+<text x="20" y="786.0">Countries</text>
+<rect x="140" y="733" width="380" height="76" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="758">Country names in the voting data</text>
+<text x="152" y="775">+ app database: member_states names</text>
+<rect x="565" y="733" width="330" height="76" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="758" font-weight="bold">countries.py</text>
+<text x="577" y="775">name lookup</text>
+<text x="577" y="792" fill="#1f7a3a" font-weight="bold">→ country_names.csv  [REVIEW]</text>
+<rect x="940" y="733" width="360" height="76" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="758">Country names as printed</text>
+<text x="952" y="775">(with typos, e.g. “Kyrgyztan”)</text>
+<line x1="520" y1="771.0" x2="561" y2="771.0" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="940" y1="771.0" x2="899" y2="771.0" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="707" x2="730.0" y2="729" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="879.5" font-weight="bold" font-size="14">Step 3</text>
+<text x="20" y="896.5">Link</text>
+<rect x="140" y="835" width="380" height="93" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="860">Draft and resolution of each vote</text>
+<text x="152" y="877">(through vote_events)</text>
+<rect x="565" y="835" width="330" height="93" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="860" font-weight="bold">links.py</text>
+<text x="577" y="877">JOIN on the order of the record</text>
+<text x="577" y="894">→ statement_links,</text>
+<text x="577" y="911" fill="#1f7a3a" font-weight="bold">links_review.csv  [REVIEW]</text>
+<rect x="940" y="835" width="360" height="93" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="860">Before / after blocks, clusters</text>
+<text x="952" y="877">“statements before the voting”</text>
+<line x1="520" y1="881.5" x2="561" y2="881.5" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="940" y1="881.5" x2="899" y2="881.5" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="809" x2="730.0" y2="831" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="998.5" font-weight="bold" font-size="14">Step 5</text>
+<text x="20" y="1015.5">Position</text>
+<rect x="140" y="954" width="380" height="93" rx="8" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="152" y="979">Recorded vote: voting data</text>
+<text x="152" y="996">(else the record’s roll call)</text>
+<rect x="565" y="954" width="330" height="93" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="979" font-weight="bold">positions.py</text>
+<text x="577" y="996">rules on the text + compare</text>
+<text x="577" y="1013">→ statement_positions,</text>
+<text x="577" y="1030" fill="#1f7a3a" font-weight="bold">positions_review.md  [REVIEW]</text>
+<rect x="940" y="954" width="360" height="93" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="979">Sentences like “we abstained”,</text>
+<text x="952" y="996">“we voted against”</text>
+<line x1="520" y1="1000.5" x2="561" y2="1000.5" stroke="#3b6fb6" stroke-width="1.8" marker-end="url(#a3b6fb6)"/>
+<line x1="940" y1="1000.5" x2="899" y2="1000.5" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="928" x2="730.0" y2="950" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<text x="20" y="1100.5" font-weight="bold" font-size="14">Step 6</text>
+<text x="20" y="1117.5">Reasons (not built)</text>
+<rect x="140" y="1073" width="380" height="59" rx="8" fill="#ffffff" stroke="#bbbbbb" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="152" y="1098">(nothing)</text>
+<rect x="565" y="1073" width="330" height="59" rx="8" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="577" y="1098" font-weight="bold">people label, then a model</text>
+<text x="577" y="1115">→ reason sentences</text>
+<rect x="940" y="1073" width="360" height="59" rx="8" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="952" y="1098">Sentences after the vote</text>
+<line x1="940" y1="1102.5" x2="899" y2="1102.5" stroke="#c26a1f" stroke-width="1.8" marker-end="url(#ac26a1f)"/>
+<line x1="730.0" y1="1047" x2="730.0" y2="1069" stroke="#555555" stroke-width="1.8" marker-end="url(#a555555)"/>
+<rect x="140" y="1162" width="22" height="16" rx="3" fill="#e7f0fb" stroke="#3b6fb6" stroke-width="1.5"/>
+<text x="170" y="1175">from the catalogue (structured)</text>
+<rect x="430" y="1162" width="22" height="16" rx="3" fill="#fdf0e2" stroke="#c26a1f" stroke-width="1.5"/>
+<text x="460" y="1175">read from the PDF text</text>
+<rect x="720" y="1162" width="22" height="16" rx="3" fill="#f1f1f1" stroke="#555555" stroke-width="1.5"/>
+<text x="750" y="1175">script: join / check / table</text>
+<text x="1010" y="1175" fill="#1f7a3a" font-weight="bold">[REVIEW]</text>
+<text x="1082" y="1175">= a person checks this file</text>
+</svg>

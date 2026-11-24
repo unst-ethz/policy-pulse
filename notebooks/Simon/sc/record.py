@@ -1,0 +1,563 @@
+"""What only the meeting record (PDF) can tell us: who was on the Council that day, the statements
+(who spoke, in which language, what they said), the order of the votes, the roll calls the catalogue
+has no voting data for, and which statements were made before / after each vote.
+
+Works on the paragraphs from paragraphs.py. `read_record(paras, page1)` returns the composition,
+the statements and the vote events (each holding its before/after statements); `load_records()`
+does that for every parsed meeting. Used by count.py, statements.py, links.py.
+
+Reading rules (vote_rationale_decisions.md, "Linking"):
+- A vote event is anchored on its roll call ("In favour:" / "Against:" / "Abstaining:"), which the
+  record prints for every vote, unanimous ones included. The President's paragraph before it says
+  what was put to the vote; the President's paragraph after it gives the result.
+- Only the President's paragraphs can open or close an event: a delegate saying "resolution 2202 was
+  adopted unanimously" is just a speech.
+- Votes with no Council speaker in between (amendments, then the draft) form a *cluster*.
+  "Statements before the voting" attach to the cluster that follows, "statements after the
+  voting" to the cluster just voted.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from difflib import SequenceMatcher
+
+from common import (
+    MEETING_PARAGRAPHS,
+    MEETING_RECORDS,
+    MEETINGS,
+    natural_key,
+    read_jsonl,
+)
+
+LABEL_VOTE = {"in favour": "Y", "against": "N", "abstaining": "A", "abstentions": "A"}
+_NUMS = (
+    "no one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+)
+WORD_NUM = {w: i for i, w in enumerate(_NUMS.split())} | {"none": 0}
+_N = r"(\d+|" + "|".join(WORD_NUM) + r")"
+
+SYMBOL = re.compile(r"S/\d{4}/\d+(?:/Rev\.\d+)?")
+VOTE_CALL = re.compile(r"to the vote|proceed to the vote|put .{0,40}to a vote|vote on", re.I)
+# "received 13 votes in favour, none against and two abstentions" or "The result of the voting is
+# as follows: 11 votes in favour, 2 votes against and 2 abstentions".
+RESULT_COUNTS = re.compile(
+    rf"\b{_N} votes? in favour(?:,? {_N} (?:votes? )?against)?(?:,? and {_N} abstentions?)?", re.I
+)
+ADOPTED_AS = re.compile(r"adopted(?: unanimously)?,? as resolution (\d+) \((\d{4})\)", re.I)
+ADOPTED = re.compile(r"(proposal|amendment|agenda) (?:has been|is) adopted", re.I)
+NOT_ADOPTED = re.compile(r"(has|have) not been adopted|was not adopted|failed to obtain", re.I)
+# "negative vote of a permanent member" / "negative votes of two permanent members"
+VETO = re.compile(r"negative votes? of (?:a|one|two|three|four|five|\d) permanent members?", re.I)
+PROCEDURAL = re.compile(
+    r"proposal|procedur|adjourn|rule 33|motion|point of order|provisional agenda", re.I
+)
+
+
+def _seq(text: str) -> str:
+    """Regex for a phrase in the mini-syntax of `phrase` (words joined by any whitespace)."""
+    out = ""
+    for tok in re.findall(r"(?:\{[^}]*\}|\S)+", text):
+        opt = re.fullmatch(r"\(([^()]+)\)", tok)
+        out += rf"(?:{_seq(opt.group(1))}\s+)?" if opt else _word(tok) + r"\s+"
+    return out.removesuffix(r"\s+")
+
+
+def _word(tok: str) -> str:
+    out = ""
+    for part in re.split(r"(\{[^}]*\}|\(\w+\)|\*)", tok):
+        if part == "*":
+            out += r"\w*"
+        elif part.startswith("{"):
+            out += "(?:" + "|".join(_seq(alt) for alt in part[1:-1].split("|")) + ")"
+        elif part.startswith("("):
+            out += f"(?:{re.escape(part[1:-1])})?"
+        else:
+            out += re.escape(part)
+    return out
+
+
+def phrase(text: str, head: str = "", tail: str = "") -> re.Pattern:
+    """A fixed wording of the record, tolerant of the small variants the UN's editors use.
+
+    Mini-syntax: words match across any whitespace; `(the)` = optional word; `function(s)` =
+    optional ending; `vot*` = any ending; `{a|b c}` = alternatives (not nested). Case is ignored.
+    `head` and `tail` are raw regex (anchors, captures). Example: phrase("resume my function(s)
+    as (the) President") matches "resume my functions as President" (usual), "resume my function as
+    President" (S/PV.10137) and "resume my functions as the President" (S/PV.9954). Rules with
+    numbers or captures in the middle (results, roll calls) stay plain regex.
+    """
+    if re.search(r"\{[^}]*\{", text):
+        raise ValueError(f"nested braces in phrase: {text!r}")
+    return re.compile(head + _seq(text) + tail, re.I)
+
+
+_EOV = "{statement(s)|explanation(s) of vote|explain their vote(s)|explain its vote(s)}"
+BEFORE_CALL = phrase(_EOV + " before the vot*")
+AFTER_CALL = phrase(_EOV + " after the vot*")
+# The President speaks for its own country. Usually "in my capacity as the representative of X";
+# at high-level meetings "a statement in my capacity as Minister for Foreign Affairs of …" or "in
+# my national capacity" (65 paragraphs, e.g. S/PV.10130): the country is then the President's,
+# from the cover page. Not "in my capacity as Chair of the … Committee" (a committee briefing).
+NATIONAL = phrase("in my (national) capacity as (the) representative of", tail=r"\s+([^.,;]+)")
+NATIONAL_OPEN = phrase(
+    "statement in my (national) capacity", tail=r"(?!\s+as\s+(?:the\s+)?Chair\b)"
+)
+RESUME = phrase("resume my function(s) as (the) President")
+FLOOR_TO_DELEGATE = phrase("give the floor to {the representative|those members|members}")
+MEETING_END = phrase("{The|This} meeting {rose|was suspended}", head="^")  # "This": S/PV.10110
+
+# Near-miss check: a paragraph that matches the loose words but not the rule is a variant the rule
+# may have missed. count.py lists them in count_report.md for a person to read; a new variant
+# found there goes into the rule above. (rule, strict, loose, kind of paragraph)
+NEAR_MISS = [
+    ("national statement", (NATIONAL, NATIONAL_OPEN, phrase("in my capacity as (the) Chair")),
+     re.compile(r"\bin\W+my\W+(?:\w+\W+)?capacity\b", re.I), "presiding"),
+    ("resume as President", RESUME, re.compile(r"\bresum\w*\W+(?:\w+\W+){0,4}President", re.I),
+     "presiding"),
+    ("before the voting", BEFORE_CALL, re.compile(r"\bbefore\W+the\W+vot", re.I), "presiding"),
+    ("after the voting", AFTER_CALL, re.compile(r"\bafter\W+the\W+vot", re.I), "presiding"),
+    ("adopted as resolution", ADOPTED_AS, re.compile(r"\bas\W+resolution\b", re.I), "presiding"),
+    ("veto", VETO, re.compile(r"\bnegative\W+votes?\b|\bveto", re.I), "presiding"),
+    ("meeting end", MEETING_END, re.compile(r"\bmeeting\W+(?:rose|was\W+suspended|adjourn)", re.I),
+     "narration"),
+]
+AFFILIATION = re.compile(r"^\s*\(([^)]+)\)")
+# Roll-call labels, also when the PDF glues them to the end of a list ("…of America Against:").
+ROLL_LABEL = re.compile(
+    r"\b(In favour|Against|Abstaining|Abstentions|Did not participate(?: in the voting)?"
+    r"|Not participating"
+    r"|Absent)\s*:",
+    re.I,
+)
+SPOKE_IN = re.compile(r"\(spoke in ([^)]+)\)", re.I)
+
+
+def num(s: str | None) -> int:
+    return 0 if s is None else int(s) if s.isdigit() else WORD_NUM[s.lower()]
+
+
+def matches(short: str | None, full: str) -> bool:
+    """'United Kingdom' (speaker heading, catalogue) matches 'United Kingdom of Great Britain …'."""
+    return bool(short) and (
+        full.lower() == short.lower() or full.lower().startswith(short.lower() + " ")
+    )
+
+
+# --------------------------------------------------------------------------- composition
+
+
+def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
+    """From the cover page: Council members as printed, the President's country, and each
+    member's representative at this meeting ("France ……… Mr. Bonnafont")."""
+    members, president, reps, mode, last, pres_name = [], None, {}, None, None, None
+    for ln in (x.strip() for x in page1.splitlines()):
+        dotted = re.match(r"^(.+?)\s*(?:\.\s*){3,}$", ln)
+        if ln.startswith(("President:", "Members:")):
+            mode = ln.split(":")[0].lower()
+        elif ln.startswith("Agenda"):
+            break
+        elif mode == "president" and re.fullmatch(r"\(.+\)", ln):
+            president = ln[1:-1].strip()
+        elif mode == "president" and dotted:
+            pres_name = dotted.group(1).strip()
+        elif mode == "members" and dotted:
+            last = dotted.group(1).strip()
+            members.append(last)
+        elif mode == "members" and last and ln and last not in reps:
+            reps[last] = ln
+    if president and president not in members:
+        members.append(president)
+    if president and pres_name:
+        reps[president] = pres_name
+    return sorted(members), president, reps
+
+
+def surname(name: str) -> str:
+    """'Mr. Bonnafont' -> 'bonnafont'; 'Ms. Nancy Abdulla' -> 'abdulla'."""
+    return name.split()[-1].lower().strip(".,") if name.split() else ""
+
+
+def country_from_cover(speaker: str, reps: dict[str, str]) -> str | None:
+    """The member whose representative on the cover has this speaker's surname, if exactly one.
+    For headings without a country ("President Musar:", "Mr. Bonnafont (spoke in French):")."""
+    words = {w.lower().strip(".,") for w in speaker.split()}
+    hits = [c for c, rep in reps.items() if surname(rep) in words]
+    return hits[0] if len(hits) == 1 else None
+
+
+# --------------------------------------------------------------------------- turns
+
+
+def turns(paras: list[dict]) -> list[dict]:
+    """Body paragraphs tagged with their turn: `turn`, `role` (presiding/speaker), `speaker`,
+    `affiliation` and `spoke_in` (language of the original, from the speaker heading)."""
+    items, turn, role, speaker, affiliation, spoke_in = [], 0, None, None, None, None
+    for p in paras:
+        if p["kind"] == "front matter" or p["is_footnote"]:
+            continue
+        kind = p["kind"]
+        if p["style"] == "bold" and not p["lead_bold"]:
+            kind, role, speaker, affiliation = "heading", None, None, None
+        elif p["lead_bold"]:
+            turn += 1
+            speaker = p["lead_bold"]
+            role = "presiding" if re.match(r"The (Acting )?President", speaker) else "speaker"
+            head = p["text"][len(speaker) :].lstrip(" :")  # "(France) (spoke in French): …"
+            head = head[: head.find(":")] if ":" in head[:150] else head[:150]
+            affiliation = _affiliation(head) if role == "speaker" else None
+            spoke_in = m.group(1).strip() if (m := SPOKE_IN.search(head)) else None
+        elif p["style"] == "italic" and kind == "text":
+            kind = "narration"
+        items.append(
+            {
+                **p,
+                "kind": kind,
+                "turn": turn,
+                "role": role,
+                "speaker": speaker,
+                "affiliation": affiliation,
+                "spoke_in": spoke_in,
+            }
+        )
+    return items
+
+
+def _affiliation(rest: str) -> str | None:
+    """'(France) (spoke in French): …' -> 'France'; '(spoke in Chinese): …' -> None.
+    Tolerates a stray colon before the bracket ('Mr. Bonnafont: (France)', S/PV.10098)."""
+    rest = rest.lstrip(" :")
+    while m := AFFILIATION.match(rest):
+        if not m.group(1).lower().startswith("spoke in"):
+            return m.group(1).strip()
+        rest = rest[m.end() :]
+    return None
+
+
+# --------------------------------------------------------------------------- vote events
+
+
+def vote_events(items: list[dict]) -> list[dict]:
+    """One event per roll call, with what was voted on and the announced result."""
+    events, i = [], 0
+    while i < len(items):
+        if items[i]["kind"] != "vote label":
+            i += 1
+            continue
+        start, texts = i, []
+        # The roll call runs over the label/list paragraphs. Also part of it (PECULIARITIES.md):
+        # a label paragraph paragraphs.py didn't recognise, the list after a label glued to the
+        # end of the previous paragraph, and a list that runs on over a page break (ends in ",").
+        while i < len(items) and (
+            items[i]["kind"] in ("vote label", "vote list")
+            or (
+                texts
+                and not items[i]["lead_bold"]
+                and (
+                    ROLL_LABEL.fullmatch(items[i]["text"].strip())
+                    or ROLL_LABEL.search(texts[-1][-30:])
+                    or texts[-1].rstrip().endswith(",")
+                )
+            )
+        ):
+            texts.append(items[i]["text"])
+            i += 1
+        parts = ROLL_LABEL.split(" ".join(texts))  # ["", "In favour", "Algeria, …", "Against", …]
+        lists = {
+            label.lower(): [
+                n.strip() for n in names.split(",") if n.strip().lower() not in ("", "none")
+            ]
+            for label, names in zip(parts[1::2], parts[2::2])
+        }
+        call = _find(
+            items, range(start - 1, max(-1, start - 12), -1), VOTE_CALL, stop_at_speaker=True
+        )
+        result = _find(
+            items, range(i, min(len(items), i + 3)), RESULT_COUNTS, ADOPTED_AS, NOT_ADOPTED
+        )
+        events.append(
+            {
+                "roll_start": start,
+                "roll_end": i - 1,
+                "call": call,
+                "result": result,
+                "lists": lists,
+                **_describe(items, start, call, result),
+            }
+        )
+    return events
+
+
+def _find(items, positions, *patterns, stop_at_speaker=False) -> int | None:
+    """First President's paragraph at `positions` matching any pattern."""
+    for j in positions:
+        it = items[j]
+        if it["role"] == "presiding" and any(p.search(it["text"]) for p in patterns):
+            return j
+        if stop_at_speaker and (it["role"] == "speaker" or it["kind"] == "heading"):
+            return None
+    return None
+
+
+def _describe(items, roll_start, call_idx, result_idx) -> dict:
+    call = items[call_idx]["text"] if call_idx is not None else ""
+    result = items[result_idx]["text"] if result_idx is not None else ""
+    flags = [f for f, ok in (("no_vote_call", call), ("no_result", result)) if not ok]
+
+    if "amendment" in call.lower():
+        event_type = "amendment"
+    elif PROCEDURAL.search(call):
+        event_type = "procedural"
+    elif "draft resolution" in call.lower() or "resolution" in result.lower():
+        event_type = "draft"
+    else:
+        event_type = "other"
+
+    symbols = SYMBOL.findall(call)
+    if not symbols and event_type == "draft":
+        # "…the vote on the draft resolution before it": the symbol is in the President's earlier
+        # "Members of the Council have before them document S/2026/23" paragraph.
+        for it in reversed(items[:roll_start]):
+            if it["kind"] == "heading":
+                break
+            if (
+                it["role"] == "presiding"
+                and "draft resolution" in it["text"]
+                and SYMBOL.search(it["text"])
+            ):
+                symbols = SYMBOL.findall(it["text"])
+                break
+    if len(set(symbols)) > 1:
+        flags.append("several_symbols_in_call")
+
+    m_res = ADOPTED_AS.search(result)
+    outcome = (
+        "adopted"
+        if m_res or ADOPTED.search(result)
+        else "vetoed"
+        if VETO.search(result)
+        else "failed"
+        if NOT_ADOPTED.search(result)
+        else None
+    )
+    m_cnt = RESULT_COUNTS.search(result)
+    return {
+        "event_type": event_type,
+        "draft": symbols[-1] if symbols else None,
+        "resolution": f"S/RES/{m_res.group(1)}({m_res.group(2)})" if m_res else None,
+        "outcome": outcome,
+        "announced": tuple(num(g) for g in m_cnt.groups()) if m_cnt else None,
+        "flags": flags + ([] if outcome else ["no_outcome"]),
+    }
+
+
+# --------------------------------------------------------------------------- statements
+
+
+def statements(
+    items: list[dict], president: str | None = None
+) -> tuple[list[dict], dict[int, dict]]:
+    """Cut the body into statements; return them and a map item index -> statement.
+
+    One statement per speaker turn; the President's turns give `presiding` statements, except the
+    part between "in my capacity as the representative of X" (or "a statement in my capacity as
+    Minister …": X = `president`, the President's country from the cover) and "I now resume my
+    functions", which is a `national` statement of X. Headings, narration and roll calls belong
+    to none.
+    """
+    out, of_item, cur, agenda = [], {}, None, None
+    for j, it in enumerate(items):
+        if it["kind"] == "heading":
+            agenda, cur = it["text"], None
+            continue
+        if it["kind"] != "text" or it["role"] is None:
+            continue
+        text = it["text"]
+        if (
+            it["role"] == "presiding"
+            and cur
+            and cur["role"] == "national"
+            and cur["turn"] == it["turn"]
+        ):
+            if RESUME.search(text):  # back to presiding; the resume line is a presiding remark
+                cur = None
+            else:
+                _extend(cur, j, it, of_item)
+                continue
+        nat = it["role"] == "presiding" and (NATIONAL.search(text) or NATIONAL_OPEN.search(text))
+        role = it["role"]
+        if cur is None or cur["turn"] != it["turn"] or cur["role"] != role:
+            cur = _new(out, it, role, agenda)
+        _extend(cur, j, it, of_item)
+        if nat:  # the national statement starts with the next paragraph
+            # "of the Russian Federation"; else ("as Minister for Foreign Affairs") the President's
+            country = re.sub(r"^the\s+", "", nat.group(1).strip()) if nat.groups() else president
+            cur = _new(out, it, "national", agenda, affiliation=country)
+    for s in out:
+        s["text"] = "\n\n".join(s.pop("paras_text"))
+        s["national"] = s["role"] == "national"
+    out = [s for s in out if s["text"]]  # e.g. a national statement announced but never made
+    for seq, s in enumerate(out, 1):
+        s["seq"] = seq
+    return out, of_item
+
+
+def _new(
+    out: list, it: dict, role: str, agenda: str | None, affiliation: str | None = None
+) -> dict:
+    s = {
+        "seq": None,
+        "turn": it["turn"],
+        "role": role,
+        "speaker": it["speaker"],
+        "affiliation": affiliation or it["affiliation"],
+        "spoke_in": it["spoke_in"],
+        "agenda": agenda,
+        "first_para": None,
+        "last_para": None,
+        "n_paragraphs": 0,
+        "paras_text": [],
+    }
+    out.append(s)
+    return s
+
+
+def _extend(s: dict, j: int, it: dict, of_item: dict) -> None:
+    s["first_para"] = s["first_para"] or it["para"]
+    s["last_para"] = it["para"]
+    s["n_paragraphs"] += 1
+    s["paras_text"].append(it["text"])
+    of_item[j] = s
+
+
+def attach_statements(items: list[dict], events: list[dict], of_item: dict) -> list[dict]:
+    """Set `cluster`, `before`, `after` (statement lists) on the events; return unattached ones.
+
+    Only `speaker` and `national` statements are attached. State machine over the paragraphs:
+    "voting" inside a cluster, "after" once its last result is announced, "before" after the
+    President's "statements before the voting", "none" otherwise.
+    """
+    clusters: list[list[dict]] = []
+    for ev in events:
+        prev = clusters[-1][-1] if clusters else None
+        between = items[_end(prev) + 1 : ev["roll_start"]] if prev else [None]
+        if prev and not any(it["role"] == "speaker" or it["kind"] == "heading" for it in between):
+            clusters[-1].append(ev)
+        else:
+            clusters.append([ev])
+    for c, evs in enumerate(clusters):
+        for ev in evs:
+            ev.update(cluster=c, cluster_size=len(evs), before=[], after=[], before_announced=False)
+    starts = {evs[0]["roll_start"]: evs[0] for evs in clusters}  # "before" goes on the first event
+    ends = {_end(evs[-1]): evs[-1] for evs in clusters}  # "after" goes on the last event
+
+    state, target, pending, announced, unattached, seen = "none", None, [], False, [], set()
+    for j, it in enumerate(items):
+        stmt = of_item.get(j)
+        if j in starts:  # first roll call of a cluster: pending statements were its "before" block
+            target = starts[j]
+            target["before"], target["before_announced"] = pending, announced
+            state, pending, announced = "voting", [], False
+        elif j in ends:
+            state, target = "after", ends[j]
+        elif it["kind"] == "heading" or (
+            it["kind"] == "narration" and MEETING_END.match(it["text"])
+        ):
+            unattached += pending
+            state, target, pending, announced = "none", None, [], False
+        elif stmt and stmt["role"] in ("speaker", "national"):
+            if stmt["seq"] not in seen:
+                seen.add(stmt["seq"])
+                if state == "after":
+                    target["after"].append(stmt)
+                elif state in ("before", "none"):
+                    pending.append(stmt)
+        elif it["role"] == "presiding" and it["kind"] == "text":
+            text = it["text"]
+            if BEFORE_CALL.search(text):
+                unattached += pending  # statements before the announcement are not part of it
+                state, pending, announced = "before", [], True
+            elif state == "after" and not (
+                AFTER_CALL.search(text)
+                or RESUME.search(text)
+                or NATIONAL.search(text)
+                or NATIONAL_OPEN.search(text)
+                or FLOOR_TO_DELEGATE.search(text)
+            ):
+                state, target = "none", None  # any other intervention closes the explanations
+    return unattached + pending
+
+
+def _end(ev: dict) -> int:
+    return ev["result"] if ev["result"] is not None else ev["roll_end"]
+
+
+def near_misses(items: list[dict], of_item: dict) -> list[dict]:
+    """Paragraphs that have the loose words of a rule in NEAR_MISS but don't match the rule.
+    "presiding" = the President's own remarks, not its national statements."""
+    out = []
+    for j, it in enumerate(items):
+        presiding = it["role"] == "presiding" and it["kind"] == "text"
+        if presiding and of_item.get(j, {}).get("role") == "national":
+            continue
+        kind = "presiding" if presiding else it["kind"]
+        for rule, strict, loose, where in NEAR_MISS:
+            hit = loose.search(it["text"]) if kind == where else None
+            pats = strict if isinstance(strict, tuple) else (strict,)
+            if hit and not any(p.search(it["text"]) for p in pats):
+                a, b = max(0, hit.start() - 70), hit.end() + 50
+                out.append({"rule": rule, "para": it["para"], "text": it["text"][a:b]})
+    return out
+
+
+# --------------------------------------------------------------------------- entry points
+
+
+def read_record(paras: list[dict], page1: str) -> dict:
+    members, president, reps = composition(page1)
+    items = turns(paras)
+    stmts, of_item = statements(items, president)
+    for s in stmts:
+        s["affiliation_source"] = "national statement" if s["national"] else "heading"
+        if s["role"] == "speaker" and not s["affiliation"]:
+            s["affiliation"] = country_from_cover(s["speaker"], reps)
+            s["affiliation_source"] = "cover" if s["affiliation"] else None
+        elif not s["affiliation"]:
+            s["affiliation_source"] = None
+        elif s["role"] == "speaker" and not any(matches(s["affiliation"], m) for m in members):
+            # A misspelt member ("Mr. Dharmadhikari (Franch)", S/PV.10137): corrected only when
+            # the cover names this speaker for that member AND the spelling is close.
+            c = country_from_cover(s["speaker"], reps)
+            if c and SequenceMatcher(None, s["affiliation"].lower(), c.lower()).ratio() >= 0.75:
+                s["affiliation_source"] = f"cover (heading misspelt: {s['affiliation']})"
+                s["affiliation"] = c
+        s["member"] = any(matches(s["affiliation"], m) for m in members)
+    events = vote_events(items)
+    unattached = attach_statements(items, events, of_item)
+    for ev in events:
+        ev["first_para"] = items[ev["call"] if ev["call"] is not None else ev["roll_start"]]["para"]
+        ev["last_para"] = items[_end(ev)]["para"]
+    speakers = {s["affiliation"] for s in stmts if s["role"] == "speaker" and s["affiliation"]}
+    return {
+        "members": members,
+        "president": president,
+        "statements": stmts,
+        "events": events,
+        "unattached": [s for s in unattached if s["affiliation"]],
+        "speakers": speakers,
+        "near_misses": near_misses(items, of_item),
+    }
+
+
+def load_records() -> list[tuple[dict, dict]]:
+    """(meeting row, read_record result) for every meeting with parsed paragraphs, in order."""
+    meetings = {m["symbol"]: m for m in read_jsonl(MEETINGS)}
+    paras = defaultdict(list)
+    for p in read_jsonl(MEETING_PARAGRAPHS):
+        paras[p["symbol"]].append(p)
+    page1 = {r["symbol"]: (r["pages"] or [""])[0] for r in read_jsonl(MEETING_RECORDS)}
+    return [
+        (meetings[s], read_record(paras[s], page1.get(s, "")))
+        for s in sorted(paras, key=natural_key)
+    ]
