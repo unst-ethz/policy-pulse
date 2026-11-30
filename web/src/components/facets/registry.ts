@@ -25,11 +25,11 @@ export interface Facet {
 
 export const FACETS: Facet[] = [
   { key: 'years', title: 'filters.years', component: YearsFacet, active: (f) => !!(f.from || f.to) },
-  { key: 'adoption', title: 'facets.adoption', component: AdoptionFacet, active: (f) => f.adoption.length > 0 },
   { key: 'subjects', title: 'filters.subjects', component: SubjectsFacet, active: (f) => f.subjects.length > 0 },
-  { key: 'terms', title: 'facets.terms', component: TermsFacet, active: (f) => exactTerms(f.keyword).length > 0 },
   { key: 'states', title: 'facets.states', component: StatesFacet, active: (f) => statesOf(f).length > 0 },
   { key: 'sponsor', title: 'filters.sponsor', component: SponsorFacet, active: (f) => !!f.sponsor },
+  { key: 'adoption', title: 'facets.adoption', component: AdoptionFacet, active: (f) => f.adoption.length > 0 },
+  { key: 'terms', title: 'facets.terms', component: TermsFacet, active: (f) => exactTerms(f.keyword).length > 0 },
   { key: 'historical', title: 'facets.historical', component: HistoricalFacet, active: (f) => f.historical },
 ]
 
