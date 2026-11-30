@@ -1,6 +1,6 @@
 /**
  * Every facet a page can offer, in the order they stack. A page names the ones it allows (only
- * those that change what it shows) and the ones it starts with; the viewer adds the others.
+ * those that change what it shows). All are visible by default.
  */
 import type { Component } from 'vue'
 import { exactTerms, type Filters, statesOf } from '@/composables/useFilters'
@@ -25,11 +25,11 @@ export interface Facet {
 
 export const FACETS: Facet[] = [
   { key: 'years', title: 'filters.years', component: YearsFacet, active: (f) => !!(f.from || f.to) },
-  { key: 'adoption', title: 'facets.adoption', component: AdoptionFacet, active: (f) => f.adoption.length > 0 },
   { key: 'subjects', title: 'filters.subjects', component: SubjectsFacet, active: (f) => f.subjects.length > 0 },
-  { key: 'terms', title: 'facets.terms', component: TermsFacet, active: (f) => exactTerms(f.keyword).length > 0 },
   { key: 'states', title: 'facets.states', component: StatesFacet, active: (f) => statesOf(f).length > 0 },
   { key: 'sponsor', title: 'filters.sponsor', component: SponsorFacet, active: (f) => !!f.sponsor },
+  { key: 'adoption', title: 'facets.adoption', component: AdoptionFacet, active: (f) => f.adoption.length > 0 },
+  { key: 'terms', title: 'facets.terms', component: TermsFacet, active: (f) => exactTerms(f.keyword).length > 0 },
   { key: 'historical', title: 'facets.historical', component: HistoricalFacet, active: (f) => f.historical },
 ]
 

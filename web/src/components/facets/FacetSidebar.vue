@@ -2,7 +2,7 @@
 /**
  * A page's filters as a column of facets. Each facet reads and writes the URL filter on its own;
  * this only decides which show: of the facets the page allows, those the viewer chose (kept in
- * this browser per page, starting with the page's defaults), and always those whose filter is
+ * this browser per page, initially all allowed facets), and always those whose filter is
  * set, so a shared link never hides a filter that changes the page.
  */
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
@@ -13,8 +13,8 @@ import { activeCount, FACETS, type FacetKey } from './registry'
 
 const props = defineProps<{
   allowed: FacetKey[]
-  defaults: FacetKey[]
-  storageKey: string
+  /** Pages with a chooser persist visibility under this key. */
+  storageKey?: string
   /** How many filters are set, when the page has some outside the facets (default: the facets'). */
   count?: number
 }>()
@@ -25,15 +25,17 @@ const facets = computed(() => FACETS.filter((f) => props.allowed.includes(f.key)
 const active = computed(() => props.count ?? activeCount(props.allowed, filters.value))
 
 function load(): string[] {
+  if (!props.storageKey) return props.allowed
   try {
     const saved = JSON.parse(localStorage.getItem(props.storageKey) ?? 'null')
-    return Array.isArray(saved) ? saved : props.defaults
+    return Array.isArray(saved) ? saved : props.allowed
   } catch {
-    return props.defaults
+    return props.allowed
   }
 }
 const chosen = ref<string[]>(load())
 watch(chosen, (value) => {
+  if (!props.storageKey) return
   try {
     localStorage.setItem(props.storageKey, JSON.stringify(value))
   } catch {
@@ -42,8 +44,6 @@ watch(chosen, (value) => {
 })
 
 const shown = computed(() => facets.value.filter((f) => chosen.value.includes(f.key) || f.active(filters.value)))
-// Nothing to choose when the page starts with every facet it has
-const choosable = computed(() => facets.value.some((f) => !props.defaults.includes(f.key)))
 
 function choose(key: string, on: boolean) {
   chosen.value = on ? [...chosen.value, key] : chosen.value.filter((k) => k !== key)
@@ -54,7 +54,7 @@ function choose(key: string, on: boolean) {
   <div class="facets" role="group" :aria-label="t('filters.label')">
     <div class="head">
       <h2>{{ t('facets.title') }}</h2>
-      <PopoverRoot v-if="choosable">
+      <PopoverRoot v-if="storageKey">
         <PopoverTrigger class="pick" :aria-label="t('facets.choose')" :title="t('facets.choose')">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
             <path d="M2 4h7M13 4h1M2 12h1M7 12h7" stroke="currentColor" stroke-width="1.5" fill="none" />

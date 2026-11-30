@@ -555,7 +555,6 @@ const membershipText = computed(() => {
 
     <FacetLayout
       :allowed="['years', 'subjects', 'historical']"
-      :defaults="['years', 'historical']"
       storage-key="policy-pulse:facets:country"
       :applied="applied"
     >
