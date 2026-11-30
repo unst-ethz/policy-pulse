@@ -1,6 +1,6 @@
 /**
  * Every facet a page can offer, in the order they stack. A page names the ones it allows (only
- * those that change what it shows) and the ones it starts with; the viewer adds the others.
+ * those that change what it shows). All are visible by default.
  */
 import type { Component } from 'vue'
 import { exactTerms, type Filters, statesOf } from '@/composables/useFilters'

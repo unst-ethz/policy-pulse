@@ -210,8 +210,6 @@ const contestedLink = computed(() => ({ ...listLink.value, query: { ...listLink.
 
     <FacetLayout
       :allowed="['years', 'historical']"
-      :defaults="['years', 'historical']"
-      storage-key="policy-pulse:facets:subject"
       :applied="selection"
     >
     <QueryState

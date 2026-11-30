@@ -114,7 +114,6 @@ const explanations = computed(() => {
 
     <FacetLayout
       :allowed="['years', 'subjects', 'sponsor', 'historical']"
-      :defaults="['years', 'subjects']"
       storage-key="policy-pulse:facets:alignment"
       :applied="listFilters"
     >
