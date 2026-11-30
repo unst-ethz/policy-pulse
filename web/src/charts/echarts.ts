@@ -10,7 +10,7 @@ import {
 } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { SVGRenderer } from 'echarts/renderers'
-import { geoEqualEarth } from 'd3-geo'
+import { geoRobinson } from 'd3-geo-projection'
 import type { FeatureCollection } from 'geojson'
 
 echarts.use([
@@ -30,11 +30,10 @@ echarts.use([
 
 export { echarts }
 
-/** Equal Earth: an equal-area projection, so no country looks bigger than it is. */
-export const equalEarth = geoEqualEarth()
+const robinson = geoRobinson()
 export const mapProjection = {
-  project: (point: number[]) => equalEarth(point as [number, number]) as number[],
-  unproject: (point: number[]) => equalEarth.invert!(point as [number, number]) as number[],
+  project: (point: number[]) => robinson(point as [number, number]) as number[],
+  unproject: (point: number[]) => robinson.invert!(point as [number, number]) as number[],
 }
 
 let worldLoading: Promise<void> | null = null

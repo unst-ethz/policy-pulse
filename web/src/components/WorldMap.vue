@@ -14,7 +14,7 @@ const props = withDefaults(
     fill: (iso3: string) => string | null
     tooltip: (iso3: string) => string
     highlight?: string | null
-    /** Width / height; the Equal Earth world is about twice as wide as tall. */
+    /** Width divided by height of the map container. */
     aspect?: number
   }>(),
   { highlight: null, aspect: 2.05 },

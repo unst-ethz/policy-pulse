@@ -14,8 +14,7 @@ import { activeCount, type FacetKey } from './registry'
 
 const props = defineProps<{
   allowed: FacetKey[]
-  defaults: FacetKey[]
-  storageKey: string
+  storageKey?: string
   applied?: Filters
   /** The drawer's close button, e.g. "Show 120 resolutions" (default "Done"). */
   doneLabel?: string
@@ -42,7 +41,7 @@ const active = computed(() => props.count ?? activeCount(props.allowed, filters.
 <template>
   <div class="layout">
     <aside v-if="wide">
-      <FacetSidebar :allowed="allowed" :defaults="defaults" :storage-key="storageKey" :count="count" />
+      <FacetSidebar :allowed="allowed" :storage-key="storageKey" :count="count" />
     </aside>
 
     <div class="main">
@@ -56,7 +55,7 @@ const active = computed(() => props.count ?? activeCount(props.allowed, filters.
             <DialogOverlay class="overlay" />
             <DialogContent class="drawer" :aria-describedby="undefined">
               <DialogTitle class="visually-hidden">{{ t('facets.title') }}</DialogTitle>
-              <FacetSidebar :allowed="allowed" :defaults="defaults" :storage-key="storageKey" :count="count" />
+              <FacetSidebar :allowed="allowed" :storage-key="storageKey" :count="count" />
               <div class="drawer-foot">
                 <DialogClose class="button primary">{{ doneLabel ?? t('facets.done') }}</DialogClose>
               </div>

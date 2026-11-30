@@ -55,8 +55,7 @@ const download = computed(() => `${csvUrl(filters.value, votes.value, locale.val
     </div>
 
     <FacetLayout
-      :allowed="['years', 'adoption', 'subjects', 'terms', 'states', 'sponsor']"
-      :defaults="['years', 'subjects', 'states']"
+      :allowed="['years', 'subjects', 'states', 'sponsor', 'adoption', 'terms']"
       storage-key="policy-pulse:facets:resolutions"
       :count="countActive(filters)"
       :done-label="t('facets.show', { n: n(result.data.value?.total ?? 0) })"

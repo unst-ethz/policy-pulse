@@ -41,7 +41,7 @@ const cards = computed(() =>
       <p>{{ t('subject.lead') }}</p>
     </div>
 
-    <FacetLayout :allowed="['years']" :defaults="['years']" storage-key="policy-pulse:facets:subjects" :applied="applied">
+    <FacetLayout :allowed="['years']" :applied="applied">
     <QueryState
       :loading="domains.isLoading.value"
       :fetching="domains.isFetching.value"
