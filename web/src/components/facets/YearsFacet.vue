@@ -8,7 +8,7 @@ import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFacets, useMeta } from '@/api/queries'
-import { useFilters, usePageFilters } from '@/composables/useFilters'
+import { typedRange, useFilters, usePageFilters } from '@/composables/useFilters'
 import FacetPanel from './FacetPanel.vue'
 
 const { t, n } = useI18n()
@@ -38,6 +38,21 @@ const bars = computed(() => {
 
 function commit([from, to]: number[]) {
   update({ from: from === first.value ? null : from!, to: to === last.value ? null : to! })
+}
+
+/** A typed year applies on Enter or leaving the field; anything that is not a year reverts. */
+function type(end: 0 | 1, event: Event) {
+  const input = event.target as HTMLInputElement
+  const next = typedRange(input.value, end, range.value, first.value, last.value)
+  if (next && (next[0] !== range.value[0] || next[1] !== range.value[1])) {
+    range.value = next
+    commit(next)
+  }
+  input.value = String(range.value[end]) // shows the clamped year even when the range is unchanged
+}
+
+function revert(end: 0 | 1, event: Event) {
+  ;(event.target as HTMLInputElement).value = String(range.value[end])
 }
 </script>
 
@@ -74,8 +89,19 @@ function commit([from, to]: number[]) {
       <SliderThumb class="thumb" :aria-label="t('filters.to')" />
     </SliderRoot>
     <p class="span">
-      <span>{{ range[0] }}</span>
-      <span>{{ range[1] }}</span>
+      <input
+        v-for="end in [0, 1] as const"
+        :key="end"
+        class="year"
+        :class="{ end: end === 1 }"
+        type="text"
+        inputmode="numeric"
+        maxlength="4"
+        :value="range[end]"
+        :aria-label="t(end === 0 ? 'filters.from' : 'filters.to')"
+        @change="type(end, $event)"
+        @keydown.esc="revert(end, $event)"
+      />
     </p>
   </FacetPanel>
 </template>
@@ -149,5 +175,36 @@ function commit([from, to]: number[]) {
   font-size: var(--text-xs);
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
+}
+
+.year {
+  box-sizing: content-box;
+  width: 4ch;
+  padding: 2px 6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  background: var(--surface);
+  font: inherit;
+  color: inherit;
+}
+
+.year.end {
+  text-align: right;
+}
+
+.year:hover {
+  border-color: var(--ink-2);
+}
+
+.year:focus {
+  border-color: var(--ink-2);
+  background: var(--surface);
+  color: var(--ink);
+  outline: none;
+}
+
+.year:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 </style>

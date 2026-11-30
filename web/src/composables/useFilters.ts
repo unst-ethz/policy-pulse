@@ -150,6 +150,16 @@ export function toggleTerm(keyword: string, term: string): string {
   return (kept.length < parts.length ? kept : [...parts, `"${term}"`]).join(' & ')
 }
 
+/**
+ * The year range after typing `text` into the From (`end` 0) or To (`end` 1) field: clamped to
+ * [first, last] and to the other end so the range never crosses; null if `text` is not a year.
+ */
+export function typedRange(text: string, end: 0 | 1, [from, to]: number[], first: number, last: number) {
+  if (!/^\d{1,4}$/.test(text.trim())) return null
+  const year = Math.min(last, Math.max(first, Number(text)))
+  return end === 0 ? [Math.min(year, to!), to!] : [from!, Math.max(year, from!)]
+}
+
 /** The States picked in the States facet: one is the `country`, two or more the `group`. */
 export const statesOf = (filters: Filters): string[] =>
   filters.group.length ? filters.group : filters.country ? [filters.country] : []

@@ -10,6 +10,7 @@ import {
   statesOf,
   toApiParams,
   toggleTerm,
+  typedRange,
   withStates,
 } from './composables/useFilters'
 import { composeChart, crc32, slug, toCsv, zip } from './export'
@@ -288,5 +289,19 @@ describe('PDF text', () => {
   it('keeps Latin-1 and swaps typographic marks the PDF font lacks', () => {
     expect(pdfText('Côte d’Ivoire – Türkiye… «Réunion»')).toBe("Côte d'Ivoire - Türkiye... «Réunion»")
     expect(pdfText('Viet Nam: Việt')).toBe('Viet Nam: Viet')
+  })
+})
+
+describe('typed year range', () => {
+  const range = [1990, 2020]
+  it('applies, clamps to the data and never crosses the other end', () => {
+    expect(typedRange(' 2000 ', 0, range, 1946, 2025)).toEqual([2000, 2020])
+    expect(typedRange('1900', 0, range, 1946, 2025)).toEqual([1946, 2020])
+    expect(typedRange('2030', 1, range, 1946, 2025)).toEqual([1990, 2025])
+    expect(typedRange('2022', 0, range, 1946, 2025)).toEqual([2020, 2020])
+    expect(typedRange('1980', 1, range, 1946, 2025)).toEqual([1990, 1990])
+  })
+  it('rejects anything that is not a year', () => {
+    for (const text of ['', 'abc', '19.5', '-1990', '20000']) expect(typedRange(text, 0, range, 1946, 2025)).toBeNull()
   })
 })
