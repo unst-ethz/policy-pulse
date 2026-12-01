@@ -72,16 +72,17 @@ function setParam(key: string, value: string | string[] | undefined) {
 
 const requested = computed({
   get: () => listParam('compare'),
-  set: (value: string[]) => setParam('compare', value),
+  // An emptied list stays in the URL as `compare=`, so it doesn't fall back to the P5
+  set: (value: string[]) => setParam('compare', value.length ? value : ''),
 })
 // The profile's own default comparison is unused here: the default below is the P5
 const profile = useProfile(() => props.iso3, scope, () => [])
 const p = computed(() => profile.data.value)
 
-// What the comparison charts use: what was asked for, else the P5 (but the country itself), a
-// familiar reference for every State
+// What the comparison charts use: what was asked for, else (on a first visit) the P5 (but the
+// country itself), a familiar reference for every State
 const compare = computed(() =>
-  requested.value.length ? requested.value : GROUPS.p5.filter((iso3) => iso3 !== props.iso3),
+  'compare' in route.query ? requested.value : GROUPS.p5.filter((iso3) => iso3 !== props.iso3),
 )
 const compareModel = computed({
   get: () => compare.value,
