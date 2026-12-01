@@ -43,7 +43,7 @@ function remove(iso3: string) {
 
 <template>
   <div class="country-list">
-    <ul class="chips" :aria-label="label">
+    <ul v-if="model.length" class="chips" :aria-label="label">
       <li v-for="iso3 in model" :key="iso3" class="chip">
         <span v-if="colors[iso3]" class="line" :style="{ background: colors[iso3] }" aria-hidden="true" />
         {{ name(iso3) }}
@@ -52,32 +52,41 @@ function remove(iso3: string) {
         </button>
       </li>
     </ul>
-    <CountryPicker
-      v-if="model.length < max"
-      :model-value="null"
-      :label="t('picker.add')"
-      hide-label
-      :placeholder="t('picker.add')"
-      :exclude="[...model, ...exclude]"
-      class="add"
-      @update:model-value="add"
-    />
-    <select
-      v-if="groups"
-      class="input group"
-      :aria-label="t('groups.prompt')"
-      @change="addGroup($event.target as HTMLSelectElement)"
-    >
-      <option value="">{{ t('groups.prompt') }}</option>
-      <option v-for="key in Object.keys(GROUPS) as (keyof typeof GROUPS)[]" :key="key" :value="key" :disabled="!additions(key).length">
-        {{ t(`groups.${key}`) }}
-      </option>
-    </select>
+    <!-- own row, so the add boxes don't jump around as chips are removed -->
+    <div class="controls">
+      <CountryPicker
+        v-if="model.length < max"
+        :model-value="null"
+        :label="t('picker.add')"
+        hide-label
+        :placeholder="t('picker.add')"
+        :exclude="[...model, ...exclude]"
+        class="add"
+        @update:model-value="add"
+      />
+      <select
+        v-if="groups"
+        class="input group"
+        :aria-label="t('groups.prompt')"
+        @change="addGroup($event.target as HTMLSelectElement)"
+      >
+        <option value="">{{ t('groups.prompt') }}</option>
+        <option v-for="key in Object.keys(GROUPS) as (keyof typeof GROUPS)[]" :key="key" :value="key" :disabled="!additions(key).length">
+          {{ t(`groups.${key}`) }}
+        </option>
+      </select>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .country-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.chips,
+.controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -85,7 +94,8 @@ function remove(iso3: string) {
 }
 
 .chips {
-  display: contents;
+  margin: 0;
+  padding: 0;
   list-style: none;
 }
 
