@@ -19,7 +19,7 @@ import {
   usePageFilters,
   withStates,
 } from '@/composables/useFilters'
-import { GROUPS } from '@/groups'
+import { GROUPS, sameStates } from '@/groups'
 import CountryList from '../CountryList.vue'
 import FacetPanel from './FacetPanel.vue'
 
@@ -52,12 +52,15 @@ const members = (option: string) => {
   const codes = key ? [...GROUPS[key]] : node ? leaves(node) : []
   return codes.filter((iso3) => index.value.has(iso3))
 }
-// A region or group is a shortcut: it adds each of its States, which can then be removed one by one
-function addMembers(select: HTMLSelectElement) {
-  const option = select.value
-  select.value = '' // back to the prompt
-  if (option) states.value = [...new Set([...states.value, ...members(option)])]
-}
+// A region or group is a shortcut: it adds each of its States, which can then be removed one by one.
+// The select shows the group or region the list is exactly, else its prompt.
+const options = computed(() => [...Object.keys(GROUPS).map((key) => `group:${key}`), ...regionNodes.value.keys()])
+const shortcut = computed({
+  get: () => options.value.find((option) => sameStates(members(option), states.value)) ?? '',
+  set: (option: string) => {
+    if (option) states.value = [...new Set([...states.value, ...members(option)])]
+  },
+})
 const complete = (option: string) => members(option).every((iso3) => states.value.includes(iso3))
 
 // "Opposed" (Y/N or N/Y) is offered for a pair only, majorities from three States up. The chosen
@@ -81,7 +84,7 @@ const modeCounts = computed(
     @clear="states = []"
   >
     <CountryList v-model="states" :label="t('facets.states')" :max="Infinity" />
-    <select class="input" :aria-label="t('facets.addMany')" @change="addMembers($event.target as HTMLSelectElement)">
+    <select v-model="shortcut" class="input" :aria-label="t('facets.addMany')">
       <option value="">{{ t('facets.addMany') }}</option>
       <optgroup :label="t('groups.title')">
         <option v-for="key in Object.keys(GROUPS)" :key="key" :value="`group:${key}`" :disabled="complete(`group:${key}`)">
