@@ -15,7 +15,7 @@ import { GROUPS } from '@/groups'
 
 type Metric = 'yes_rate' | 'no_rate' | 'abstention_rate'
 const METRICS: Metric[] = ['yes_rate', 'no_rate', 'abstention_rate']
-const MAX_MARKED = 5
+const MAX_MARKED = 6
 
 const { t, n } = useI18n()
 const route = useRoute()
