@@ -4,9 +4,10 @@
  * add one. Each chip shows the colour its country has in the chart, so the list is the legend.
  * With `groups`, a quick select adds a whole group of States (e.g. the P5) at once.
  */
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCountryIndex } from '@/api/queries'
-import { GROUPS } from '@/groups'
+import { GROUPS, sameStates } from '@/groups'
 import CountryPicker from './CountryPicker.vue'
 
 const props = withDefaults(
@@ -23,18 +24,20 @@ function add(iso3: string | null) {
   }
 }
 
+type GroupKey = keyof typeof GROUPS
 // A group is added to the list when it fits, else it replaces the list (e.g. the country page's
 // automatic comparisons); greyed out only when all of it is listed already
-const additions = (key: keyof typeof GROUPS) =>
-  GROUPS[key].filter((c) => !model.value.includes(c) && !props.exclude.includes(c))
-function addGroup(select: HTMLSelectElement) {
-  const key = select.value as keyof typeof GROUPS
-  select.value = '' // back to the prompt
-  if (!key) return
-  const extra = additions(key)
-  const members = GROUPS[key].filter((c) => !props.exclude.includes(c))
-  model.value = model.value.length + extra.length <= props.max ? [...model.value, ...extra] : members.slice(0, props.max)
-}
+const members = (key: GroupKey) => GROUPS[key].filter((c) => !props.exclude.includes(c))
+const additions = (key: GroupKey) => members(key).filter((c) => !model.value.includes(c))
+// The select shows the group the list is exactly, else its prompt
+const group = computed<GroupKey | ''>({
+  get: () => (Object.keys(GROUPS) as GroupKey[]).find((key) => sameStates(members(key), model.value)) ?? '',
+  set: (key) => {
+    if (!key) return
+    const extra = additions(key)
+    model.value = model.value.length + extra.length <= props.max ? [...model.value, ...extra] : members(key).slice(0, props.max)
+  },
+})
 
 function remove(iso3: string) {
   model.value = model.value.filter((c) => c !== iso3)
@@ -66,12 +69,12 @@ function remove(iso3: string) {
       />
       <select
         v-if="groups"
+        v-model="group"
         class="input group"
         :aria-label="t('groups.prompt')"
-        @change="addGroup($event.target as HTMLSelectElement)"
       >
         <option value="">{{ t('groups.prompt') }}</option>
-        <option v-for="key in Object.keys(GROUPS) as (keyof typeof GROUPS)[]" :key="key" :value="key" :disabled="!additions(key).length">
+        <option v-for="key in Object.keys(GROUPS) as GroupKey[]" :key="key" :value="key" :disabled="!additions(key).length">
           {{ t(`groups.${key}`) }}
         </option>
       </select>

@@ -167,6 +167,7 @@ table {
   background: var(--surface);
   font-size: var(--text-sm);
   min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .input::placeholder {
