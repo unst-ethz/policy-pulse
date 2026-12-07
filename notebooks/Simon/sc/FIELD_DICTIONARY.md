@@ -29,15 +29,11 @@ own: caches of a source keep the source's names.
 | `sc_catalog_speeches` | one speaker at one meeting (B22) | 8,653 | `undl_id` | pipeline (cache) |
 | `sc_marc_records` | the full MARC record of one draft or vote, unchanged | 158 | `undl_id` | pipeline (cache) |
 | `sc_country_names` | one printed country name and its ISO3 code (reviewed by hand) | 194 | the name | pipeline |
-| `sc_reason_sentences` | one sentence of a linked member statement, in one frozen version | 9,842 (v1) | `v<version>/<sentence_id>` | pipeline (frozen) |
-| `sc_reason_versions` | the manifest of one frozen version | 1 | version | pipeline |
-| `sc_reason_labels` | one label of one sentence, in one label set | 7,392 | `<label_set>/<sentence_id>` | pipeline |
-| `sc_reason_runs` | one model run: config, metrics, dev predictions | 10 | run | pipeline |
 | `sc_job_runs` | the last finished run of one job: `finished_at`, `counts` | 8 | job name | pipeline (`db.job_done`) |
 | `sc_check_findings` | one finding of the last `sc.check` run | 548 | `<code>\|<collection>\|<doc_id>\|<n>` | pipeline (`check.py`) |
 | `sc_check_runs` | the counts per code of one `sc.check` run | — | run time (ISO) | pipeline (`check.py`) |
 
-Counts of 7 Dec 2026. The files that are not in MongoDB (PDFs, model weights, reports, backups):
+Counts of 7 Dec 2026. The files that are not in MongoDB (PDFs, reports, backups):
 `README.md`, "Where the data is".
 
 **Who writes what.** Each job writes only its own fields (`$set`), so the jobs do not overwrite
@@ -51,12 +47,10 @@ each other:
 | `statements` | all but the ones below; an unchanged statement keeps them, a changed one is replaced | `statements.py` |
 | `statements` | `derived.links`, `derived.links_at`, `sentences[].mentions` | `links.py` |
 | `statements` | `sentences[].stated_votes`, `derived.stated_votes_at` | `positions.py` |
-| `statements` | `sentences[].reason_score`, `derived.reason_run` | `reason/train.py predict` |
+| `statements` | `sentences[].reason_score`, `derived.reason_run` | `reason/train.py predict` (branch `simon.sc_reason`) |
 | `sc_meeting_pages`, `sc_meeting_paragraphs` | all | `paragraphs.py` |
 | `sc_catalog_*`, `sc_marc_records` | all; a run replaces only the `council_year`s it reads | `catalog.py` |
 | `sc_country_names` | all; rows with `reviewed: true` are kept as they are | `countries.py` (a person reviews) |
-| `sc_reason_sentences`, `sc_reason_versions` | all, once per version (then frozen) | `reason/sentences.py` |
-| `sc_reason_labels` | all; a re-import can add labels, never delete them | `reason/labelstudio.py` |
 | `sc_job_runs` | one row per job | every job (`db.job_done`) |
 | `sc_check_findings`, `sc_check_runs` | all | `check.py` (reads all other collections, writes none) |
 
@@ -831,68 +825,7 @@ plus `_id` (the `undl_id`, as text), `created`, `updated`. `catalog.py` reads on
 | `n_uses` | number of uses |
 | `example` | a meeting where it appears |
 
-## 5. Reason model (reason/)
-
-### `sc_reason_sentences` (frozen; `sc_reason_versions` has the hash of each version)
-
-Version 1 was frozen before the consolidation, so it keeps the old names and values (`role`
-`speaker` / `national`, `statement_type` `before` / `after`, `event_ids` like `S/PV.9836#1`).
-`reason/sentences.py` checks it on every run: the rows must still give the manifest's SHA-256, and
-the sentences must equal `statements.sentences`. Later versions keep these field names (the labelling
-and training code reads them), without `start`/`end`. Read a table with
-`sentences.load_statements()`.
-
-```ts
-type Sentence = {
-  _id: string                  // "v1/S/PV.9836#s10:0"
-  version: number
-  sentence_id: string          // "S/PV.9836#s10:0"
-  statement_id: string
-  k: number                    // sentence number in the statement = index in statements.sentences
-  n_in_statement: number
-  para: number
-  start: number                // v1 only: character offsets in the old statement text
-  end: number
-  text: string                 // = statements.sentences[k].text
-  n_words: number
-  meeting: string
-  date: string                 // "2025-11-17"
-  year: number
-  split: "train" | "dev" | "test"   // dev from 2025-11-01, test = year 81
-  role: string
-  affiliation: string          // as printed
-  ms_code: ISO3
-  spoke_in: string | null
-  collective: boolean
-  on_behalf: string | null
-  statement_type: "before" | "after"
-  link_scope: string[]
-  drafts: string[]             // drafts the statement is linked to
-  event_ids: string[]
-  provisional: boolean
-  text_sha256: string          // = statements.text_sha256
-  record_sha256: string
-}
-```
-
-### `sc_reason_labels`
-
-One document per sentence and label set (`label_set`: `human_check`, `human_check2`,
-`claude_check`, `agent_<set>_<run>`). Fields: `sentence_id`, `statement_id`, `k`, `set`, `label`
-(0 or 1: the sentence gives a reason), `key`, `statement_no_reason`, `statement_hard`, `note`,
-`annotator`, `source` (`human` or `llm-subagent`), `guideline` (version), `sentences_version`,
-`labelled_at`, `ls_task_id`, `ls_annotation_id`. Agent labels add `run`, `prompt_sha256` and `why`.
-Access: `labelstudio.save_labels` /
-`load_labels`.
-
-### `sc_reason_runs`
-
-One document per model run (`_id` = run): `config` (args, base model and commit, label sets and
-their SHA-256, the table's SHA-256, versions), `metrics` (one row per epoch, dev) and
-`dev_predictions` (best epoch, one row per dev sentence, no text). The scores of `predict` go into
-the statements (`sentences[].reason_score`, `derived.reason_run`).
-
-## 6. Things to know
+## 5. Things to know
 
 - **A missing PDF gives a short meeting.** A meeting without a PDF has `meeting_type: null`,
   no `members`, no PDF fields under `sources.ods`, `agenda_items: []` and `n_statements: 0`.
