@@ -3,10 +3,10 @@
     uv run --with pymupdf python -m sc.ingest.paragraphs            # all downloaded records
     uv run --with pymupdf python -m sc.ingest.paragraphs S/PV.9866  # just these
 
-Output (JSON Lines, see README.md):
-- meeting_records.jsonl     one row per record: `symbol`, `pages` (raw text per page, untouched)
-- meeting_paragraphs.jsonl  one row per body paragraph: `symbol, para, page, style, lead_bold, kind,
-                            is_footnote, boxes`
+Output (see FIELD_DICTIONARY.md); the records of the run replace their old rows:
+- `sc_meeting_pages`       one document per record: `_id` = symbol, `pages` (raw text per page)
+- `sc_meeting_paragraphs`  one document per paragraph: `symbol, para, page, style, lead_bold, kind,
+                           is_footnote, boxes, text`
 
 SC records are single-column. Each PDF text block is one paragraph; a paragraph's first line is
 indented, which is how a paragraph that runs over a page break is told apart from a new one.
@@ -24,15 +24,8 @@ from collections import Counter
 
 import pymupdf
 
-from sc.common import (
-    DATA_DIR,
-    MEETING_PARAGRAPHS,
-    MEETING_RECORDS,
-    MEETINGS,
-    natural_key,
-    read_jsonl,
-    write_jsonl,
-)
+from sc.common import natural_key, pdf_path
+from sc.db import MEETING_PAGES, MEETING_PARAGRAPHS, MEETINGS, db, save
 
 HEADER_MAX_Y = 62  # running header (symbol, agenda title, date) sits above this on pages 2+
 FOOTER_MIN_Y = 735  # page number "2/13" and job number sit below this
@@ -201,28 +194,18 @@ def paragraphs_of(symbol: str, doc: pymupdf.Document) -> list[dict]:
 
 
 def main() -> None:
-    """Cuts the downloaded PDFs into paragraphs and merges them into the JSONL files."""
+    """Cuts the downloaded PDFs into paragraphs and writes them."""
     wanted = set(sys.argv[1:])
-    meetings = [
-        m
-        for m in read_jsonl(MEETINGS)
-        if m.get("status") == "downloaded" and (not wanted or m["symbol"] in wanted)
-    ]
-    meetings.sort(key=lambda m: natural_key(m["symbol"]))
-    done = {m["symbol"] for m in meetings}
-    # Keep rows of records not processed in this run (incremental runs on a subset).
-    records = [r for r in read_jsonl(MEETING_RECORDS) if r["symbol"] not in done]
-    paragraphs = [p for p in read_jsonl(MEETING_PARAGRAPHS) if p["symbol"] not in done]
-    for m in meetings:
-        with pymupdf.open(DATA_DIR / m["pdf_path"]) as doc:
-            records.append({"symbol": m["symbol"], "pages": [page.get_text() for page in doc]})
-            paragraphs.extend(paragraphs_of(m["symbol"], doc))
-    records.sort(key=lambda r: natural_key(r["symbol"]))
-    paragraphs.sort(key=lambda p: (natural_key(p["symbol"]), p["para"]))
-    n_r = write_jsonl(MEETING_RECORDS, records)
-    n_p = write_jsonl(MEETING_PARAGRAPHS, paragraphs)
-    print(f"{len(meetings)} records processed; {n_r} records, {n_p} paragraphs in total")
-    print(f"-> {MEETING_RECORDS}\n-> {MEETING_PARAGRAPHS}")
+    downloaded = db()[MEETINGS].find({"sources.ods.status": "downloaded"}, {"_id": 1})
+    symbols = sorted((m["_id"] for m in downloaded if not wanted or m["_id"] in wanted),
+                     key=natural_key)  # fmt: skip
+    n_p = 0
+    for symbol in symbols:
+        with pymupdf.open(pdf_path(symbol)) as doc:
+            save(MEETING_PAGES, [{"_id": symbol, "pages": [page.get_text() for page in doc]}])
+            paras = [{"_id": f"{symbol}#p{p['para']}", **p} for p in paragraphs_of(symbol, doc)]
+        n_p += save(MEETING_PARAGRAPHS, paras, scope={"symbol": symbol})
+    print(f"{len(symbols)} records processed, {n_p} paragraphs")
 
 
 if __name__ == "__main__":

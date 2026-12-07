@@ -23,14 +23,14 @@ Step 4 runs before step 3 because links carry country codes.
 |---|---|---|
 | SC | Security Council: 15 members, 5 permanent (CHN, FRA, GBR, RUS, USA) and 10 elected for two years | everywhere |
 | GA | General Assembly: all 193 member states. The second track of the plan | plan |
-| Year 80, 81 | The UN numbers its years from 1946. SC year 80 = 2025, 81 = 2026. GA "session 80" is a different thing (Sept 2025 – Sept 2026) | `year` column |
+| Year 80, 81 | The UN numbers its years from 1946. SC year 80 = 2025, 81 = 2026. GA "session 80" is a different thing (Sept 2025 – Sept 2026) | not stored: from `date` |
 | Meeting | One formal SC meeting, numbered (9866, 9908 …). A long one can continue as a "resumption" | `meeting`, `meeting_number` |
 | Resumption | Continuation of a meeting on another day, own record: `S/PV.9908 (Resumption 1)` | `resumption` |
-| Private meeting / communiqué | Closed meeting; the record is a short communiqué with no speeches | `record_type` |
-| President | The member who chairs the Council that month (rotates alphabetically). Calls the votes and announces results | `role = presiding` |
-| National statement | The President speaking for their own country: "in my capacity as the representative of …" | `role = national` |
-| Council member | One of the 15 states on the Council that year. Only members vote | `member` |
-| Non-member speaker | A state or organisation invited to speak (rule 37/39). It cannot vote | `n_nonmember_statements` |
+| Private meeting / communiqué | Closed meeting; the record is a short communiqué with no speeches | `meeting_type = private` |
+| President | The member who chairs the Council that month (rotates alphabetically). Calls the votes and announces results | `speaker.role = chair` |
+| National statement | The President speaking for their own country: "in my capacity as the representative of …" | `speaker.national_capacity` |
+| Council member | One of the 15 states on the Council that year. Only members vote | `meetings.members`; a speaker is a member if `speaker.affiliation` is in it |
+| Non-member speaker | A state or organisation invited to speak (rule 37/39). It cannot vote | `speaker.affiliation` not in `meetings.members` |
 | Composition | The 15 members of a meeting, read from the record's cover page | `record.composition` |
 | Representative | The person who sits for a member, named on the cover page | cover lookup |
 | Draft resolution | A text put to the vote, symbol `S/YYYY/N` | `draft` |
@@ -43,8 +43,8 @@ Step 4 runs before step 3 because links carry country codes.
 | Roll call | The printed list of who voted how: "In favour: … Against: … Abstaining: …" | `vote label`, `vote list` |
 | Unanimous | All 15 voted yes. The record still prints the roll call | `vote_note` |
 | Explanation of vote | A member says why it voted as it did, before or after the vote. The material this project is about | before/after blocks |
-| Before / after the voting | The President gives the floor to members who want to speak before the vote, and after it | `statement_type` |
-| Group statement | One member speaks for several: "on behalf of the A3+" (the three African members, plus a Caribbean member when there is one), "the E10" (the ten elected members) | `collective`, `on_behalf` |
+| Before / after the voting | The President gives the floor to members who want to speak before the vote, and after it | `timing` on a link: `before_vote` / `after_vote` |
+| Group statement | One member speaks for several: "on behalf of the A3+" (the three African members, plus a Caribbean member when there is one), "the E10" (the ten elected members) | `speaker.on_behalf_of` |
 | Spoke in | The speaker used another UN language; the record prints the interpretation: "spoke in French" | `spoke_in` |
 | Agenda item | The topic under discussion ("The situation in the Middle East") | `agenda` |
 | Observer | Present but not a member state: State of Palestine, Holy See | `kind = observer` |
@@ -53,8 +53,8 @@ Step 4 runs before step 3 because links carry country codes.
 
 | Term | Meaning | Where |
 |---|---|---|
-| Symbol | The UN's document id: `S/PV.9866` (meeting record), `S/2025/112` (draft), `S/RES/2774(2025)` (resolution) | `symbol` |
-| `S/PV` | "Procès-verbal": the verbatim record of an SC meeting | `meetings.jsonl` |
+| Symbol | The UN's document id: `S/PV.9866` (meeting record), `S/2025/112` (draft), `S/RES/2774(2025)` (resolution) | meeting `_id`, `draft`, `resolution` |
+| `S/PV` | "Procès-verbal": the verbatim record of an SC meeting | `meetings` |
 | Record / meeting record | The verbatim record, the English PDF. Our source for text, order and before/after | `paragraphs.py`, `record.py` |
 | Provisional | First issue of a record, about 2 weeks after the meeting. It can still be corrected; the final issue replaces it | `provisional` |
 | documents.un.org (ODS) | The UN's document server. We download the PDFs from it | `fetch.py` |
@@ -62,46 +62,47 @@ Step 4 runs before step 3 because links carry country codes.
 | MARC | The library standard for catalogue records: numbered fields (191, 710 …) with lettered subfields ($a, $b …) | `SOURCES.md` |
 | Field / subfield, `967 $d` | One MARC field and one of its parts, e.g. 967 $d = a country's vote | `SOURCES.md` |
 | Record type B02, B03, B22, B23 | Catalogue record kinds (field 089 $b): B02 draft or amendment, B03 meeting record, B22 speech index, B23 voting data | `catalog.py` |
-| Brief record / full record | The search returns a short version; the full one (all fields) needs a second call | `catalog/raw/` cache |
-| Voting data | The catalogue's country-by-country votes for one resolution (B23). Missing for amendments, procedural votes and most failed drafts | `catalog_votes.jsonl` |
-| Speech index | The catalogue's list of who spoke at which meeting (B22). No text, no order | `catalog_speeches.jsonl` |
+| Brief record / full record | The search returns a short version; the full one (all fields) needs a second call | `sc_marc_records` cache |
+| Voting data | The catalogue's country-by-country votes for one resolution (B23). Missing for amendments, procedural votes and most failed drafts | `sc_catalog_votes` |
+| Speech index | The catalogue's list of who spoke at which meeting (B22). No text, no order | `sc_catalog_speeches` |
 | Library dataset | The library's SC voting CSV; our vote tables use its column names | `notebooks/data/SC/` |
 | GA 79 corpus | The earlier GA meeting-records corpus. Our file layout copies it | `../ga79_meeting_records_corpus.md` |
 | transcripts.un.org | Unofficial speech-to-text transcripts. Only a stopgap in the plan; not used | plan |
 | `member_states` | The app's Postgres table of countries and their names; used to map names to ISO3 | `countries.py` |
-| ISO3 | Three-letter country code: FRA, GBR, RUS | `ms_code` |
+| ISO3 | Three-letter country code: FRA, GBR, RUS | `speaker.affiliation`, keys of `votes`, `iso_code` in `sc_country_names` |
 
 ## Pipeline terms (how a record is read)
 
 | Term | Meaning | Where |
 |---|---|---|
-| Paragraph | One paragraph of the PDF text, with page, position and font style | `meeting_paragraphs.jsonl` |
+| Paragraph | One paragraph of the PDF text, with page, position and font style | `sc_meeting_paragraphs` |
 | Span, flags | A run of text with one font in the PDF. Flag 16 = bold, 2 = italic | `paragraphs.py` |
 | Lead bold | The bold speaker name a paragraph opens with: "Mr. Nebenzia (Russian Federation):" | `lead_bold` |
 | Heading | That opening line of a turn: speaker plus country in brackets | `affiliation_source = heading` |
 | Front matter | The cover page: date, President, members and their representatives | `kind` |
 | Turn | Everything one speaker says until the next speaker | `record.turns` |
-| Statement | One turn, a run of the President's remarks, or a national statement. One row in `statements.jsonl` | `statement_id` |
+| Statement | One turn, a run of the President's remarks, or a national statement. One document in `statements` | `_id` = `<meeting>#s<seq>` |
 | Affiliation | The country or organisation a speaker speaks for, as printed | `affiliation` |
-| Vote event | One vote in a meeting: call to vote → roll call → result | `vote_events.jsonl` |
+| Vote event | One vote in a meeting: call to vote → roll call → result | `vote_events`, `_id` = `<meeting>#v<seq>` |
 | Call to vote | The President's "I shall put to the vote the draft resolution contained in document S/…" | `first_para` |
 | Result paragraph | The President's "The draft resolution has received 13 votes in favour … has been adopted as resolution …" | `last_para`, `outcome` |
 | Anchor | We find vote events from the printed roll calls first, then look around them for the call and the result | `record.vote_events` |
-| Cluster | Votes with no Council speaker between them (e.g. three amendments then the draft). Statements before or after a cluster belong to all its votes | `cluster`, `cluster_size` |
+| Cluster | Votes with no Council speaker between them (e.g. three amendments then the draft). Statements before or after a cluster belong to all its votes | `cluster` |
 | Before block / after block | The statements between the "before the voting" announcement and the first vote / after the last vote until the President moves on | `record.attach_statements` |
 | State machine | The loop that walks the record and tracks "before / in vote / after / outside" to fill the blocks | `record.attach_statements` |
-| Link | One statement attached to one vote event, with its block and scope | `statement_links.jsonl` |
-| Link scope | `single` (cluster of one draft vote), `amendment`, `procedural`, `cluster` (the block covers several votes) | `link_scope` |
-| Mentions event | The statement names the draft or resolution symbol of its vote | `mentions_event` |
-| Stated position | The vote a delegation says it cast, found by rules: "we abstained" → A | `stated_position` |
-| `notY` | The text says "we could not support it": no or abstain, not clear which | `stated_position` |
-| Cue | The sentence the stated position comes from | `cue` |
+| Link | One statement attached to one vote event, with its timing and scope | `statements.derived.links` |
+| Link scope | `single` (cluster of one vote), `cluster` (the block covers several votes); the kind of vote is in the vote event | `scope` |
+| Timing | Before or after the vote: `before_vote` / `after_vote` (UN words: explanation of vote before / after the vote) | `timing` |
+| Mentions | The draft and resolution symbols a sentence names. "The statement names its vote" is computed from them on read | `sentences[].mentions` |
+| Stated vote | The vote a delegation says it cast, found by rules: "we abstained" → A. Not "position": a position is a place in the record (page, paragraph) | `sentences[].stated_votes` |
+| `not_Y` | The text says "we could not support it": no or abstain, not clear which | `stated_votes[].vote` |
+| Cue | The sentence the stated vote comes from | the sentence that holds `stated_votes` |
 | Intended | Future form before the vote: "we will abstain" | `intended` |
-| Consistency | Stated position vs recorded vote: `consistent`, `differs`, `no position stated`, `ambiguous`, `not comparable` | `consistency` |
+| Consistency | Stated vote vs recorded vote: `consistent`, `differs`, `no_position_stated`, `ambiguous`, `not_comparable`. Computed on read, not stored | `positions_review.md` |
 | Ambiguous | A sentence about one amendment ("the third amendment") in a cluster of several: we can't tell which, so it is not compared | `consistency` |
 | Recorded vote | The vote in the roll call / voting data | `recorded_vote` |
 | Vote source | Where the country votes came from: `catalogue` or `record` | `vote_source` |
-| Parse flags | A list of failed checks for one event; each one must be explained | `parse_flags` |
+| Issues | A list of failed checks for one document (`code`, `detail`); each one must be explained | `issues` |
 | Fixed words | The set wording the President uses ("I shall put the draft resolution to the vote", "statements after the voting"). The rules key on them | `RULES.md` |
 | Clean text | The PDF text with soft hyphens and invisible characters removed, done once when it is read | `paragraphs.clean` |
 | `phrase()` | A one-line way to write fixed words with their small variants (optional "the", singular/plural) | `record.phrase` |
@@ -110,13 +111,13 @@ Step 4 runs before step 3 because links carry country codes.
 | Pool | Sentences in member statements after a vote: the material for reason labelling | `n_sentences_after` |
 | Scope (draft votes) | What the app shows and the plan evaluates: votes on draft resolutions. Amendment and procedural votes are parsed but only as scaffolding | `draft_vote`, reports |
 | Scaffolding | Data we parse only so that the data in scope comes out right, e.g. amendment votes that keep their roll calls and sentences off the draft | plan |
-| Review file | A file a person checks: `country_names.csv`, `links_review.csv`, `positions_review.md` | data folder |
-| Manifest | The list of all meetings with download state and provenance | `meetings.jsonl` |
+| Review | What a person checks: `sc_country_names` (in MongoDB), `links_review.csv`, `positions_review.md` (files) | MongoDB, data folder |
+| Manifest | The record of a frozen sentence table: hash, counts, rules | `sc_reason_versions` |
 | Provenance | Where a row came from and when: url, download date, text hash | `source_url`, `text_sha256` |
 | Hash (`sha256`) | A fingerprint of a text. It changes when a record is corrected, so old quotes can be found | `text_sha256`, `record_sha256` |
 | Idempotent | Running a script again gives the same result and downloads nothing new | `fetch.py` |
-| JSON Lines (`.jsonl`) | One JSON object per line; read with `pd.read_json(path, lines=True)` | all tables |
-| Key | The column(s) that identify a row: `symbol`, `event_id`, `statement_id`, `link_id` | `README.md` |
+| Collection | A MongoDB table of documents. The documents are `meetings`, `vote_events`, `statements`, `resolutions`; the SC pipeline data has the prefix `sc_` | `db.py` |
+| Key | The column(s) that identify a row: `_id` of each collection (see FIELD_DICTIONARY.md) | `README.md` |
 
 ## Model and evaluation terms (plan, step 6)
 

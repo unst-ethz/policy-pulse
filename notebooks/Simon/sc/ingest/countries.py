@@ -1,46 +1,42 @@
 """Maps country names as printed in the records to ISO3 codes, for review by a person.
 
-Every distinct name from the statements and the roll calls goes into `country_names.csv`. The
-first source that knows the name wins:
+Every distinct name from the parsed records (speaker headings, national statements, cover pages,
+roll calls) goes into `sc_country_names` (`_id` = the name). The first source that knows it wins:
 
 1. rows already marked `reviewed = yes` in the CSV (kept on every re-run)
-2. MANUAL: observers and organisations that member_states does not have
+2. MANUAL: observers that member_states does not have
 3. member_states (the app's table: English names, former names, variants), exact match
 4. the catalogue's voting data (Council members), by longest prefix
 
-Unmapped names keep an empty `ms_code`; links.py and positions.py leave them out.
-The module also holds the name helpers that count.py, links.py and positions.py share.
+`kind` uses Janic's sponsor types: `state`, `observer` (observer States and organisations such as
+the European Union), `un_body`, `group`, `unknown`. Unmapped names keep `iso_code: null`;
+statements.py then stores no `speaker.affiliation`, and positions.py leaves them out.
+To review a name, set `iso_code` and `kind` on its document and `reviewed: true` (Compass, mongosh).
+The module also holds the name helpers that record.py, count.py and statements.py share.
 
-    uv run python -m sc.ingest.countries      # after statements.py and count.py
+    uv run python -m sc.ingest.countries      # after paragraphs.py and catalog.py
 """
 
 from __future__ import annotations
 
-import csv
 import re
 import sys
 from collections import Counter
 
-from sc.common import (
-    CATALOG_VOTES,
-    COUNTRY_NAMES,
-    EVENT_VOTES,
-    REPO_ROOT,
-    STATEMENTS,
-    read_jsonl,
-)
+from sc.common import REPO_ROOT
+from sc.db import CATALOG_VOTES, COUNTRY_NAMES, db, save
 
 # Not in member_states: observer States and organisations that speak in the Council.
 MANUAL = {
     "state of palestine": ("PSE", "observer"),
     "palestine": ("PSE", "observer"),
     "holy see": ("VAT", "observer"),
-    "european union": (None, "organisation"),
-    "african union": (None, "organisation"),
-    "league of arab states": (None, "organisation"),
-    "organisation of islamic cooperation": (None, "organisation"),
+    "european union": (None, "observer"),
+    "african union": (None, "observer"),
+    "league of arab states": (None, "observer"),
+    "organisation of islamic cooperation": (None, "observer"),
 }
-FIELDS = ["name", "ms_code", "kind", "method", "reviewed", "n_uses", "example"]
+KINDS = ("state", "observer", "un_body", "group", "unknown")
 
 
 def country_key(name: str) -> str:
@@ -67,41 +63,36 @@ def prefix_match(short: str | None, full: str) -> bool:
     )
 
 
-class CountryCodes:
-    """Maps a printed name to ISO3 with the catalogue's voting data.
+class CountryTable:
+    """The reviewed name table: name as printed -> ISO3 and kind."""
 
-    The catalogue has upper-case short names ('UNITED KINGDOM'); the longest prefix match wins.
-    Names without a match are collected in `unmapped`.
+    def __init__(self):
+        self.rows = {r["_id"]: r for r in db()[COUNTRY_NAMES].find()}
+        if not self.rows:
+            sys.exit(f"{COUNTRY_NAMES} is empty: run countries.py first")
+
+    def iso(self, name: str | None) -> str | None:
+        """Returns the ISO3 code of a printed name, or None."""
+        return self.rows.get(name, {}).get("iso_code")
+
+    def kind(self, name: str | None) -> str:
+        """Returns the kind of a printed name (`unknown` if the table lacks it)."""
+        return self.rows.get(name, {}).get("kind", "unknown")
+
+
+def catalogue_codes() -> dict[str, str]:
+    """Returns {lower-case name: ISO3} from the catalogue's voting data ('united kingdom')."""
+    return {v["ms_name"].lower(): v["ms_code"]
+            for r in db()[CATALOG_VOTES].find({}, {"votes": 1}) for v in r["votes"]}  # fmt: skip
+
+
+def by_prefix(name: str, codes: dict[str, str]) -> str | None:
+    """Returns the ISO3 of the longest catalogue name that `name` starts with, or None.
+
+    'United Kingdom of Great Britain and Northern Ireland' matches 'united kingdom'.
     """
-
-    def __init__(self, catalog_votes: list[dict]):
-        self.names = {v["ms_name"].lower(): v["ms_code"] for r in catalog_votes for v in r["votes"]}
-        self.permanent = {v["ms_code"] for r in catalog_votes for v in r["votes"] if v["permanent"]}
-        self.unmapped: set[str] = set()
-
-    def __call__(self, name: str) -> str | None:
-        """Returns the ISO3 code of `name`, or None."""
-        hits = [n for n in self.names if prefix_match(n, name)]
-        if not hits:
-            self.unmapped.add(name)
-            return None
-        return self.names[max(hits, key=len)]
-
-
-def _read_table() -> list[dict]:
-    """Returns the rows of country_names.csv, or [] if it does not exist."""
-    if not COUNTRY_NAMES.exists():
-        return []
-    with COUNTRY_NAMES.open(encoding="utf-8") as f:
-        return list(csv.DictReader(f))
-
-
-def load_table() -> dict[str, str | None]:
-    """Returns {name as printed: ISO3 or None} from country_names.csv; exits if it is missing."""
-    rows = _read_table()
-    if not rows:
-        sys.exit(f"{COUNTRY_NAMES.name} missing: run countries.py first")
-    return {r["name"]: r["ms_code"] or None for r in rows}
+    hits = [n for n in codes if prefix_match(n, name)]
+    return codes[max(hits, key=len)] if hits else None
 
 
 def member_states() -> dict[str, str]:
@@ -125,52 +116,57 @@ def member_states() -> dict[str, str]:
 
 
 def names_in_records() -> tuple[Counter, dict[str, str]]:
-    """Returns every printed name with its number of uses and one meeting where it occurs."""
+    """Returns every printed name with its number of uses and one meeting where it occurs.
+
+    Names: statement affiliations, Council members on the cover page, names in the roll calls.
+    """
+    from sc.ingest.record import load_records  # noqa: PLC0415 (record imports this module)
+
     uses, example = Counter(), {}
-    rows = [(s["affiliation"], s["symbol"]) for s in read_jsonl(STATEMENTS) if s["affiliation"]]
-    rows += [(v["ms_name"], v["event_id"].split("#")[0])
-             for v in read_jsonl(EVENT_VOTES) if v["source"] == "record"]  # fmt: skip
-    for name, where in rows:
-        uses[name] += 1
-        example.setdefault(name, where)
+    for meeting, record in load_records():
+        names = [s["affiliation"] for s in record["statements"] if s["affiliation"]]
+        names += record["members"]
+        names += [n for ev in record["events"] for ns in ev["lists"].values() for n in ns]
+        for name in names:
+            uses[name] += 1
+            example.setdefault(name, meeting["_id"])
     return uses, example
 
 
 def main() -> None:
-    """Rebuilds country_names.csv, keeping the rows that a person has reviewed."""
+    """Rebuilds sc_country_names, keeping the rows that a person has reviewed."""
     uses, example = names_in_records()
-    yes = ("yes", "y", "true", "1")
-    reviewed = {r["name"]: r for r in _read_table() if r["reviewed"].strip().lower() in yes}
-    ms_keys, catalogue = member_states(), CountryCodes(read_jsonl(CATALOG_VOTES))
+    reviewed = {r["_id"]: r for r in db()[COUNTRY_NAMES].find({"reviewed": True})}
+    ms_keys, catalogue = member_states(), catalogue_codes()
 
     rows = []
     for name in sorted(uses):
         key = country_key(name)
         if name in reviewed:
             r = reviewed[name]
-            code, kind, method = r["ms_code"] or None, r["kind"], "reviewed"
+            code, kind, method = r["iso_code"], r["kind"], "reviewed"
         elif key in MANUAL:
             (code, kind), method = MANUAL[key], "manual"
         elif key in ms_keys:
             code, kind, method = ms_keys[key], "state", "member_states"
-        elif code := catalogue(name):
+        elif code := by_prefix(name, catalogue):
             kind, method = "state", "catalogue"
         else:
             code, kind, method = None, "unknown", "unmapped"
-        rows.append({"name": name, "ms_code": code or "", "kind": kind, "method": method,
-                     "reviewed": "yes" if name in reviewed else "no",
-                     "n_uses": uses[name], "example": example[name]})  # fmt: skip
+        issues = [{"code": "country_unmapped", "detail": None}] if method == "unmapped" else []
+        rows.append({"_id": name, "iso_code": code, "kind": kind, "method": method,
+                     "reviewed": name in reviewed, "n_uses": uses[name],
+                     "example": example[name], "issues": issues})  # fmt: skip
+    bad = [r["_id"] for r in rows if r["kind"] not in KINDS]
+    if bad:
+        sys.exit(f"kind not in {KINDS}: {bad}")
 
-    with COUNTRY_NAMES.open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        w.writeheader()
-        w.writerows(rows)
+    save(COUNTRY_NAMES, rows, scope={})
     by_method = Counter(r["method"] for r in rows)
     print(f"{len(rows)} names: " + ", ".join(f"{n} {m}" for m, n in by_method.most_common()))
-    unmapped = [r["name"] for r in rows if r["method"] == "unmapped"]
+    unmapped = [r["_id"] for r in rows if r["method"] == "unmapped"]
     if unmapped:
-        print(f"unmapped (left out of links/positions until reviewed): {unmapped}")
-    print(f"-> {COUNTRY_NAMES}  (review: set ms_code/kind, then reviewed = yes)")
+        print(f"unmapped (no ISO3 in statements until reviewed): {unmapped}")
 
 
 if __name__ == "__main__":

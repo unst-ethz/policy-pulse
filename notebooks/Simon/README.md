@@ -18,17 +18,21 @@ how the app's features are built. Start with the plan.
 ## `sc/`: Execution steps 0–6
 
 Code and docs that collect the SC records for years 80–81 plus the catalogue's data, find every vote
-event, cut out and link every statement, read stated positions, and train the reason model. Output goes
-to `data/sc_meeting_records/` at the repo root (gitignored). Run on all of 2025–26 (502 records); the
-manual checks the plan asks for are still to do.
+event, cut out and link every statement, read stated votes, and train the reason model. All data
+is in MongoDB (local by default, see `app/mongo.py`), in the shape of the planned documents. PDFs,
+model weights and reports go to `data/sc_meeting_records/` at the repo root (gitignored). Run on
+all of 2025–26 (502 records); the manual checks the plan asks for are still to do.
 
 | Path | What it is |
 |---|---|
-| `sc/README.md` | **Start here.** Layout, how to run, every output file and column, known limits. |
+| `sc/README.md` | **Start here.** What the pipeline does, how to run it, and every file in one table. |
 | `sc/ingest/` | Data wrangling (steps 0–5). Docs: `RULES.md` (parsing rules), `SOURCES.md` (catalogue or PDF), `PECULIARITIES.md` (quirks of the sources). |
 | `sc/reason/` | The reason model (step 6). Docs: `REASON_STATUS.md` (**state, targets, next steps**), `REASON_GUIDELINE.md` (labelling rules). |
 | `sc/common.py`, `sc/splitter.py` | Shared: paths and I/O; the sentence splitter. |
+| `sc/db.py`, `sc/schema.py` | MongoDB, where all SC data is stored: collections, the write helpers; the shapes of the four documents (validators). |
+| `sc/FIELD_DICTIONARY.md` | Every field of every file. The document part is generated from `schema.py`. |
 | `sc/GLOSSARY.md` | Every term used in the sc docs and plan, in tables. |
+| `sc/PIPELINE_CONSOLIDATION.md` | The pipeline files now have the shape of the MongoDB documents (`data_layer_idea.md`): joint names, sentences inside statements, steps (done 1–8), **decisions still to agree with Janic**. Replaces `legacy/data_layer_sc_suggestion.md`. |
 
 ## `legacy/`
 
@@ -38,6 +42,7 @@ Superseded, kept for reference. Everything still relevant is in the plan.
 |---|---|
 | `legacy/research_report_vote_motivations.md` | **Broader research**: inferring *motives* from UN votes and records: ideal points, text scaling, aid/sanctions and causal studies, network models, RAG (45 sources). The plan deliberately stops at stated reasons. |
 | `legacy/research_report_justification_extraction.md` | **Broader research**: extracting *stated justifications*: related UN datasets (Sundström et al., Peez & Scherzinger, UNGA-DM, Lundgren's veto dataset), retrieval + LLM extraction + verifier pipeline, reason taxonomy, evaluation (21 sources). |
+| `legacy/data_layer_sc_suggestion.md` | The first SC data-layer suggestion (27 Nov 2026), replaced by `sc/PIPELINE_CONSOLIDATION.md`. |
 | `legacy/vote_rationale_approach.md` | The earlier GA-first design built on those two reports (tiers A–D, LLM span highlighting). Still the most detailed source on GA 79 specifics and on the app internals it checked (§2, §6, §7, §11). |
 
 ## History

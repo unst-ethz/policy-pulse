@@ -1,32 +1,32 @@
 """Prototype: what Security Council members said on the record about their votes.
 
 One fixed meeting, one card per vote event, one row per Council member. The highlighted sentences
-come from the reason model (model A, notebooks/Simon/sc/reason/train.py), run offline with
-`predict`: the sentences with a score of at least 0.5 (at most 3), else the top sentence in grey
-("Model unsure"). An expander shows the full statement with the quoted sentences marked. The score
-is not calibrated yet (plan step 6), so the page shows a three-step meter, the number on hover.
-A statement without scores falls back to a placeholder: the sentence that states the vote, else
-the first sentence.
+come from the reason model (model A, notebooks/Simon/sc/reason/train.py), whose `predict` writes
+the scores into the statements: the sentences with a score of at least 0.5 (at most 3), else the
+top sentence in grey ("Model unsure"). An expander shows the full statement with the quoted
+sentences marked. The score is not calibrated yet (plan step 6), so the page shows a three-step
+meter, the number on hover. A statement without scores falls back to a placeholder: the sentence
+with the stated vote, else the first sentence.
 
 A dropdown selects the meeting (`?meeting=S/PV.…`). It offers only the dev meetings (Nov-Dec 2025)
-with a vote and predictions, because the model did not train on them. The test meetings (2026)
+with a vote and scores, because the model did not train on them. The test meetings (2026)
 stay out until Simon has labelled them blind. Any other meeting falls back to the default,
 S/PV.10046.
 
-The page reads the JSON Lines files of the offline pipeline in notebooks/Simon/sc, not Postgres,
-and needs no torch. The files are gitignored; without them the page shows a message.
+The page reads the MongoDB collections that the SC pipeline in notebooks/Simon/sc writes
+(`meetings`, `vote_events`, `statements`; shapes in notebooks/Simon/sc/schema.py) through
+app/mongo.py, not Postgres, and needs no torch. Without the data it shows a message.
 """
 
-import json
 import os
 import re
-from functools import lru_cache
-from pathlib import Path
 
 from dash import Input, Output, callback, dcc, html, register_page
+from pymongo.errors import PyMongoError
 
 from .. import data as app_data
 from ..features.resolution_list import VOTE_MAP
+from ..mongo import mongo_db
 
 register_page(
     __name__,
@@ -37,153 +37,81 @@ register_page(
 MEETING = "S/PV.10046"
 RECORD_URL = "https://docs.un.org/{symbol}"
 
-# Same rule as notebooks/Simon/sc/common.py (the app must not import from notebooks/).
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.environ.get("SC_DATA_DIR", _REPO_ROOT / "data" / "sc_meeting_records"))
-# Reason model run whose `predict` output the page shows:
-# reason/runs/<run>/predictions_<split>.jsonl.
+# Reason model run whose scores the page shows (written by its `predict`).
 REASON_RUN = os.environ.get("SC_REASON_RUN", "A25-e20-s3")
-REASON_SENTENCES = Path("reason") / "sentences_v1.jsonl"
 REASON_CUTOFF = 0.5  # not a calibrated threshold yet
 REASON_MAX_SHOWN = 3
 
 _VOTE_ORDER = {"Y": 0, "N": 1, "A": 2, "X": 3}
 _OUTCOME_LABEL = {"adopted": "Adopted", "failed": "Not adopted", "vetoed": "Vetoed"}
-
-# "Mr. Fu Cong (China) (spoke in Chinese): " / "Nebenzia (Russian Federation): " at the start of a
-# statement or of a cue sentence. National statements by the President have no such prefix.
-_SPEAKER_PREFIX = re.compile(r"^[^():\n]{1,80}\([^()]+\)(?:\s*\(spoke in [^()]+\))?\s*:\s*")
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
-_TITLE_ABBREV = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|No|St)\.$")
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
-def _read_jsonl(name: str, keep) -> list[dict]:
-    """Returns the rows of a pipeline file for which `keep(row)` is true."""
-    with open(DATA_DIR / name, encoding="utf-8") as f:
-        return [row for row in map(json.loads, f) if keep(row)]
+def _reason_run(statement: dict) -> dict | None:
+    """Returns the reason run of a statement if it is the run the page shows, else None."""
+    run = statement.get("derived", {}).get("reason_run")
+    return run if run and run["run"] == REASON_RUN else None
 
 
-_INPUTS = (
-    "vote_events.jsonl",
-    "event_votes.jsonl",
-    "statement_links.jsonl",
-    "statement_positions.jsonl",
-    "meetings.jsonl",
-    "statements.jsonl",
-    str(REASON_SENTENCES),
-)
-
-
-def _prediction_files() -> list[Path]:
-    """Returns the prediction files of the shown reason-model run."""
-    return sorted((DATA_DIR / "reason" / "runs" / REASON_RUN).glob("predictions_*.jsonl"))
-
-
-def _inputs_stamp() -> tuple:
-    """Returns the modification times of the pipeline outputs.
-
-    A pipeline re-run changes the stamp, so the cached meeting is read again without a restart.
-    """
-    paths = [DATA_DIR / name for name in _INPUTS] + _prediction_files()
-    return tuple((p, p.stat().st_mtime_ns if p.exists() else None) for p in paths)
-
-
-@lru_cache(maxsize=2)
-def _dev_meetings(_stamp: tuple) -> list[dict]:
+def _dev_meetings() -> list[dict]:
     """Returns the first vote event of each meeting that the selector offers, by date.
 
-    A meeting is offered if it has a vote event and dev predictions. Only dev: the model trained
-    on the train meetings, and test (2026) stays blind until Simon has labelled it.
+    A meeting is offered if it has a vote event and dev scores. Only dev: the model trained on the
+    train meetings, and test (2026) stays blind until Simon has labelled it.
     """
-    path = DATA_DIR / "reason" / "runs" / REASON_RUN / "predictions_dev.jsonl"
+    db = mongo_db()
     try:
-        with open(path, encoding="utf-8") as f:
-            scored = {json.loads(line)["statement_id"].split("#")[0] for line in f}
-        events = _read_jsonl("vote_events.jsonl", lambda r: r["meeting"] in scored)
-    except FileNotFoundError:
+        scored = db.statements.distinct(
+            "meeting", {"derived.reason_run.run": REASON_RUN, "derived.reason_run.split": "dev"}
+        )
+        events = db.vote_events.find({"meeting": {"$in": scored}}).sort(
+            [("date", 1), ("meeting", 1), ("seq", 1)]
+        )
+        out: dict[str, dict] = {}
+        for e in events:
+            out.setdefault(e["meeting"], e)
+    except PyMongoError:
         return []
-    out: dict[str, dict] = {}
-    for e in sorted(events, key=lambda e: (e["date"], e["meeting"], e["event_seq"])):
-        out.setdefault(e["meeting"], e)
     return list(out.values())
 
 
 def _meeting_label(event: dict) -> str:
     """Returns the selector label, e.g. 'S/RES/2803 (2025) · 17 Nov 2025 · The situation …'."""
     name = event.get("resolution") or event["draft"]
-    y, mo, d = event["date"].split("-")
-    month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[int(mo) - 1]
-    agenda = (event.get("agenda") or "").rstrip(".")
-    return f"{name} · {int(d)} {month} {y}" + (f" · {agenda}" if agenda else "")
+    d = event["date"]
+    agenda = (event.get("agenda_title") or "").rstrip(".")
+    return f"{name} · {d.day} {_MONTHS[d.month - 1]} {d.year}" + (f" · {agenda}" if agenda else "")
 
 
-@lru_cache(maxsize=12)
-def _load_meeting(meeting: str, _stamp: tuple) -> dict | None:
-    """Returns all rows of one meeting, or None if the pipeline output is not on this machine."""
+def _load_meeting(meeting: str) -> dict | None:
+    """Returns all documents of one meeting, or None if the database does not have them."""
+    db = mongo_db()
     try:
-        events = _read_jsonl("vote_events.jsonl", lambda r: r["meeting"] == meeting)
-        event_ids = {e["event_id"] for e in events}
-        votes = _read_jsonl("event_votes.jsonl", lambda r: r["event_id"] in event_ids)
-        links = _read_jsonl("statement_links.jsonl", lambda r: r["meeting"] == meeting)
-        positions = _read_jsonl("statement_positions.jsonl", lambda r: r["meeting"] == meeting)
-        records = _read_jsonl("meetings.jsonl", lambda r: r["symbol"] == meeting)
-        # statements.jsonl is ~50 MB: parse only the lines that can belong to this meeting.
-        needle = f'"{meeting}'
-        statements = {}
-        with open(DATA_DIR / "statements.jsonl", encoding="utf-8") as f:
-            for line in f:
-                if needle in line:
-                    s = json.loads(line)
-                    if s["symbol"] == meeting:
-                        statements[s["statement_id"]] = s
-    except FileNotFoundError:
+        record = db.meetings.find_one({"_id": meeting})
+        events = list(db.vote_events.find({"meeting": meeting}).sort("seq"))
+        statements = list(db.statements.find({"meeting": meeting}).sort("seq"))
+    except PyMongoError:
         return None
-    if not events or not records:
+    if not events or not record:
         return None
-    return {
-        "reasons": _load_reasons(meeting),
-        "record": records[0],
-        "events": sorted(events, key=lambda e: e["event_seq"]),
-        "votes": votes,
-        "links": links,
-        "cues": {p["link_id"]: p.get("cue") for p in positions},
-        "statements": statements,
-    }
+    return {"record": record, "events": events, "statements": statements}
 
 
-def _load_reasons(meeting: str) -> dict[str, list[dict]]:
-    """Returns the scored sentences of the meeting by statement, or {} without predictions."""
-    prefix = f"{meeting}#"
-    scores = {}
-    for path in _prediction_files():
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                if prefix in line:
-                    r = json.loads(line)
-                    if r["statement_id"].startswith(prefix):
-                        scores[r["sentence_id"]] = r["prob"]
-    if not scores:
-        return {}
-    out: dict[str, list[dict]] = {}
-    try:
-        with open(DATA_DIR / REASON_SENTENCES, encoding="utf-8") as f:
-            for line in f:
-                if prefix in line:
-                    r = json.loads(line)
-                    if r["meeting"] == meeting and r["sentence_id"] in scores:
-                        r["prob"] = scores[r["sentence_id"]]
-                        out.setdefault(r["statement_id"], []).append(r)
-    except FileNotFoundError:
-        return {}
-    for rows in out.values():
-        rows.sort(key=lambda r: r["k"])
-    return out
+def _scored_sentences(statement: dict) -> list[dict] | None:
+    """Returns the sentences with their reason scores (k, para, text, prob), or None."""
+    if not _reason_run(statement):
+        return None
+    rows = [
+        {"k": k, "para": x["para"], "text": x["text"], "prob": x["reason_score"]}
+        for k, x in enumerate(statement["sentences"])
+        if "reason_score" in x
+    ]
+    return rows or None
 
 
 def _sentence_text(r: dict) -> str:
-    """Returns the sentence with normalised spaces and, for the first one, no speaker prefix."""
-    text = re.sub(r"\s+", " ", r["text"]).strip()
-    return _strip_speaker(text) if r["k"] == 0 else text
+    """Returns the sentence with normalised spaces (a page-break join becomes one space)."""
+    return re.sub(r"\s+", " ", r["text"]).strip()
 
 
 def _reason_pick(sentences: list[dict]) -> tuple[set[int], float, bool]:
@@ -272,35 +200,30 @@ def _confidence(score: float) -> html.Span:
     )
 
 
-def _country_name(vote: dict) -> str:
-    """Returns the app's name for a member; the catalogue and the record spell names differently."""
-    name = app_data.get_country_name(vote["ms_code"])
-    return name if name != vote["ms_code"] else vote["ms_name"].title()
+def _country_name(iso: str) -> str:
+    """Returns the app's name for a member (from member_states), else its ISO3 code."""
+    return app_data.get_country_name(iso)
 
 
-def _strip_speaker(text: str) -> str:
-    """Removes a leading "Mr. Fu Cong (China) (spoke in Chinese):" from a text."""
-    return _SPEAKER_PREFIX.sub("", text.strip(), count=1)
+def _placeholder_sentence(statement: dict, vote_event_id: str) -> str:
+    """Returns the sentence with the stated vote on this event, else the first sentence.
 
-
-def _first_sentence(text: str) -> str:
-    """Returns the first sentence of a text; "Mr." and similar do not end it."""
-    for m in _SENTENCE_END.finditer(text):
-        if not _TITLE_ABBREV.search(text[: m.start()]):
-            return text[: m.start()].strip()
-    return text.split("\n\n")[0].strip()
-
-
-def _placeholder_sentence(statement_text: str, cue: str | None) -> str:
-    """Returns the stated-position sentence, else the first sentence (no model score)."""
-    if cue:
-        return _strip_speaker(cue)
-    return _first_sentence(_strip_speaker(statement_text))
+    A sentence about "the amendment" among several (`ambiguous`) is used only if no other states
+    the vote.
+    """
+    stated = [
+        (sv["ambiguous"], k)
+        for k, x in enumerate(statement["sentences"])
+        for sv in x.get("stated_votes", [])
+        if sv["vote_event_id"] == vote_event_id
+    ]
+    k = min(stated)[1] if stated else 0
+    return _sentence_text(statement["sentences"][k]) if statement["sentences"] else ""
 
 
 def _description(event: dict) -> str:
     """Returns the title of the draft without the catalogue's "Draft resolution […]" frame."""
-    text = event.get("description") or ""
+    text = event.get("title") or ""
     m = re.fullmatch(r"(?:Draft resolution|Amendment)?\s*\[(.*)\]", text.strip())
     return (m.group(1) if m else text).strip() or event["draft"]
 
@@ -315,13 +238,11 @@ def _vote_chip(vote: str) -> html.Span:
     )
 
 
-def _statement_line(
-    link: dict, statement: dict, cue: str | None, meeting: str, reasons: list[dict] | None
-) -> html.Div:
+def _statement_line(link: dict, statement: dict, meeting: str) -> html.Div:
     """Returns one statement of a country: quote, meta line and the full statement on demand."""
-    meta = ["Before the vote" if link["statement_type"] == "before" else "After the vote"]
-    if statement.get("spoke_in"):
-        meta.append(f"Interpreted from {statement['spoke_in']}")
+    meta = ["Before the vote" if link["timing"] == "before_vote" else "After the vote"]
+    if statement["speaker"].get("spoke_in"):
+        meta.append(f"Interpreted from {statement['speaker']['spoke_in']}")
     meta.append(
         html.A(
             f"{meeting} ↗",
@@ -331,6 +252,7 @@ def _statement_line(
         )
     )
     extra = []
+    reasons = _scored_sentences(statement)
     if reasons:
         shown, score, passed = _reason_pick(reasons)
         quote = _reason_quote(reasons, shown)
@@ -338,7 +260,8 @@ def _statement_line(
         extra.append(_full_statement(reasons, shown, highlight=passed))
         quote_class = "sc-quote" if passed else "sc-quote sc-quote-low"
     else:
-        quote = [html.Span(_placeholder_sentence(statement["text"], cue), className="sc-run")]
+        text = _placeholder_sentence(statement, link["vote_event_id"])
+        quote = [html.Span(text, className="sc-run")]
         meta.append(html.Span("No model score", className="sc-confidence"))
         quote_class = "sc-quote sc-quote-low"
     meta_line = []
@@ -354,13 +277,13 @@ def _statement_line(
     )
 
 
-def _country_row(vote: dict, lines: list) -> html.Div:
+def _country_row(iso: str, vote: str, lines: list) -> html.Div:
     """Returns the row of one Council member: its vote, its name and its statements."""
     body = lines or [html.Div("No statement found", className="sc-none")]
     return html.Div(
         [
-            html.Div(_vote_chip(vote["ms_vote"]), className="sc-row-vote"),
-            html.Div(_country_name(vote), className="sc-row-country"),
+            html.Div(_vote_chip(vote), className="sc-row-vote"),
+            html.Div(_country_name(iso), className="sc-row-country"),
             html.Div(body, className="sc-row-statements"),
         ],
         className="sc-row",
@@ -378,17 +301,17 @@ def _card_header(event: dict, record: dict) -> html.Div:
         f"{event['total_abstentions']} abstaining"
     )
     meeting_line = [
-        event["date"],
+        event["date"].date().isoformat(),
         " · ",
         html.A(
-            record["symbol"],
-            href=RECORD_URL.format(symbol=record["symbol"]),
+            record["_id"],
+            href=RECORD_URL.format(symbol=record["_id"]),
             target="_blank",
         ),
     ]
-    if record.get("provisional"):
+    if record["sources"]["ods"].get("provisional"):
         meeting_line += [" ", html.Span("Provisional record", className="sc-tag sc-tag-muted")]
-    sponsors = event.get("sponsors") or []
+    sponsors = [s["sponsor"] for s in event.get("derived", {}).get("sponsors", [])]
     header = [
         html.Div(symbols, className="sc-card-symbols"),
         html.H3(_description(event), className="sc-card-title"),
@@ -417,37 +340,31 @@ def _card_header(event: dict, record: dict) -> html.Div:
 
 def _vote_card(event: dict, data: dict) -> html.Div:
     """Returns the card of one vote event with one row per member."""
-    meeting = data["record"]["symbol"]
+    record = data["record"]
+    members = set(record.get("members", []))
     votes = sorted(
-        (v for v in data["votes"] if v["event_id"] == event["event_id"]),
-        key=lambda v: (_VOTE_ORDER.get(v["ms_vote"], 9), _country_name(v)),
+        event["votes"].items(),
+        key=lambda iv: (_VOTE_ORDER.get(iv[1], 9), _country_name(iv[0])),
     )
-    # Council members' own statements on this vote. Group statements and non-members are not
-    # handled yet (see the follow-ups in vote_rationale_decisions.md).
-    member_links = sorted(
-        (
-            lk
-            for lk in data["links"]
-            if lk["event_id"] == event["event_id"] and lk["member"] and lk["ms_code"]
-        ),
-        key=lambda lk: data["statements"].get(lk["statement_id"], {}).get("seq", 0),
-    )
+    # Council members' statements on this vote (statements are in record order). Non-members are
+    # not handled yet (see the follow-ups in vote_rationale_decisions.md).
+    member_links = [
+        (lk, st)
+        for st in data["statements"]
+        if st["speaker"]["affiliation"] in members
+        for lk in st.get("derived", {}).get("links", [])
+        if lk["vote_event_id"] == event["_id"]
+    ]
     rows = []
-    for vote in votes:
+    for iso, vote in votes:
         lines = [
-            _statement_line(
-                lk,
-                data["statements"][lk["statement_id"]],
-                data["cues"].get(lk["link_id"]),
-                meeting,
-                data["reasons"].get(lk["statement_id"]),
-            )
-            for lk in member_links
-            if lk["ms_code"] == vote["ms_code"] and lk["statement_id"] in data["statements"]
+            _statement_line(lk, st, record["_id"])
+            for lk, st in member_links
+            if st["speaker"]["affiliation"] == iso
         ]
-        rows.append(_country_row(vote, lines))
+        rows.append(_country_row(iso, vote, lines))
     return html.Div(
-        [_card_header(event, data["record"]), html.Div(rows, className="sc-rows")],
+        [_card_header(event, record), html.Div(rows, className="sc-rows")],
         className="sc-card",
     )
 
@@ -535,26 +452,26 @@ def _select_meeting(meeting: str | None) -> str:
 
 def layout(meeting: str | None = None, **_kwargs):
     """Returns the page for `meeting` (a dev meeting; anything else gives the default)."""
-    meetings = _dev_meetings(_inputs_stamp())
+    meetings = _dev_meetings()
     offered = {e["meeting"] for e in meetings}
     # Anything not offered (a train or test meeting, a typo) falls back to the default.
     if meeting not in offered:
         meeting = MEETING if MEETING in offered or not offered else meetings[-1]["meeting"]
-    data = _load_meeting(meeting, _inputs_stamp())
+    data = _load_meeting(meeting)
     if data is None:
         return html.Div(
             [
                 html.H1("Security Council: statements on votes"),
                 html.P(
-                    f"Prototype data for {meeting} not found in {DATA_DIR}. Run the pipeline in "
-                    "notebooks/Simon/sc (see its README).",
+                    f"Prototype data for {meeting} not found in MongoDB ({mongo_db().name}). Run "
+                    "the pipeline in notebooks/Simon/sc (see its README).",
                     className="sc-banner",
                 ),
             ],
             className="sc-page",
         )
     record = data["record"]
-    agenda = data["events"][0].get("agenda") or ""
+    agenda = data["events"][0].get("agenda_title") or ""
     return html.Div(
         [
             html.H1("Security Council: statements on votes"),

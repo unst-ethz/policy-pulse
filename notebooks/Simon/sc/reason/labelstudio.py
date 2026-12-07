@@ -1,7 +1,12 @@
 """Step 6, labelling: Label Studio tasks for Simon, and the converter back to label rows.
 
 Guideline: `REASON_GUIDELINE.md` (`GUIDELINE` below must match its header). Sentences: the frozen
-`reason/sentences_v1.jsonl`. Every label points to a `sentence_id` there.
+table (`sentences.VERSION` in `sc_reason_sentences`). Every label points to a `sentence_id` there.
+Labels go to `sc_reason_labels`, one `label_set` per source (`human_check`, `agent_2025_<run>`, …);
+`save_labels` and `load_labels` are the only access to them.
+
+The files in DATA_DIR/reason/labelstudio/ (config, task files and their manifests, exports) are the
+interface to Label Studio, so they stay files.
 
 Three task sets (rationale in vote_rationale_decisions.md):
 - `check`: 20 train statements (2025, before 1 Nov) for the guideline check. Statements quoted in
@@ -29,15 +34,12 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sc.common import read_jsonl, write_jsonl
-from sc.reason.sentences import REASON_DIR
+from sc.db import REASON_LABELS, db, save
+from sc.reason.sentences import REASON_DIR, VERSION, load_statements, table_rows
 
-SENTENCES_VERSION = 1
-SENTENCES = REASON_DIR / f"sentences_v{SENTENCES_VERSION}.jsonl"
 GUIDELINE = "0.4"
 GUIDELINE_FILE = Path(__file__).with_name("REASON_GUIDELINE.md")
 LS_DIR = REASON_DIR / "labelstudio"
-LABELS_DIR = REASON_DIR / "labels"
 SEED = 20261123
 FIRST_MEETING = "S/PV.10119"  # all its test statements come first
 N_CHECK, N_CHECK2, N_TEST, MAX_CHECK_SENTENCES = 20, 10, 50, 35
@@ -80,14 +82,18 @@ def statement_num(statement_id: str) -> int:
     return int(statement_id.rsplit("#s", 1)[1])
 
 
-def load_statements() -> dict[str, list[dict]]:
-    """Loads the frozen sentence table as statement ID -> sentence rows ordered by `k`."""
-    out: dict[str, list[dict]] = {}
-    for r in read_jsonl(SENTENCES):
-        out.setdefault(r["statement_id"], []).append(r)
-    for rows in out.values():
-        rows.sort(key=lambda r: r["k"])
-    return out
+def save_labels(label_set: str, rows: list[dict]) -> int:
+    """Writes a label set; it replaces the set's old rows."""
+    docs = [{"_id": f"{label_set}/{r['sentence_id']}", "label_set": label_set, **r} for r in rows]
+    return save(REASON_LABELS, docs, scope={"label_set": label_set})
+
+
+def load_labels(label_set: str) -> list[dict]:
+    """Returns the rows of a label set; exits if it does not exist."""
+    rows = list(db()[REASON_LABELS].find({"label_set": label_set}, {"_id": 0, "label_set": 0}))
+    if not rows:
+        sys.exit(f"{REASON_LABELS}: no label set {label_set!r}")
+    return sorted(rows, key=lambda r: (r["statement_id"], r["k"]))
 
 
 def meta(r: dict) -> str:
@@ -105,7 +111,7 @@ def task(rows: list[dict], set_name: str) -> dict:
             "statement_id": r0["statement_id"],
             "set": set_name,
             "guideline": GUIDELINE,
-            "sentences_version": SENTENCES_VERSION,
+            "sentences_version": VERSION,
             "meta": meta(r0),
             "sentences": [
                 {
@@ -197,7 +203,7 @@ def cmd_tasks(args) -> None:
         manifest = {
             "set": set_name,
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "sentences": SENTENCES.name,
+            "sentences": f"sentences v{VERSION}",
             "guideline": GUIDELINE,
             "seed": SEED,
             "n_statements": len(ids),
@@ -229,7 +235,7 @@ def paragraph_index(value) -> int:
 def cmd_convert(args) -> None:
     """Converts a Label Studio JSON export to label rows and prints problems it finds."""
     tasks = json.loads(Path(args.export).read_text())
-    frozen = {r["sentence_id"]: r for r in read_jsonl(SENTENCES)}
+    frozen = {r["sentence_id"]: r for r in table_rows()}
     manifest = json.loads((LS_DIR / f"{args.set}_tasks.manifest.json").read_text())
     in_set = set(manifest["statement_ids"])
     out, problems = [], []
@@ -242,7 +248,9 @@ def cmd_convert(args) -> None:
         sid_of = [s["sid"] for s in data["sentences"]]
         missing = [s for s in sid_of if s not in frozen]
         if missing:
-            sys.exit(f"{data['statement_id']}: sentences not in {SENTENCES.name}: {missing[:3]}")
+            sys.exit(
+                f"{data['statement_id']}: sentences not in sentences v{VERSION}: {missing[:3]}"
+            )
         anns = [a for a in t.get("annotations", []) if not a.get("was_cancelled")]
         if not anns:
             continue
@@ -292,20 +300,19 @@ def cmd_convert(args) -> None:
                     "annotator": args.annotator,
                     "source": "human",
                     "guideline": data.get("guideline", GUIDELINE),
-                    "sentences_version": SENTENCES_VERSION,
+                    "sentences_version": VERSION,
                     "labelled_at": when,
                     "ls_task_id": t.get("id"),
                     "ls_annotation_id": ann.get("id"),
                 }
             )
-    LABELS_DIR.mkdir(parents=True, exist_ok=True)
-    path = LABELS_DIR / f"{args.source_prefix}_{args.set}.jsonl"
-    n = write_jsonl(path, out)
+    label_set = f"{args.source_prefix}_{args.set}"
+    n = save_labels(label_set, out)
     n_st = len({r["statement_id"] for r in out})
     n_pos = sum(r["label"] for r in out)
     n_open = len(in_set) - n_st  # the default export holds only labelled tasks
     print(
-        f"{path}: {n} sentences in {n_st} labelled statements, {n_pos} Reason; "
+        f"label set {label_set}: {n} sentences in {n_st} labelled statements, {n_pos} Reason; "
         f"{n_open} of {len(in_set)} open"
     )
     for p in problems:
@@ -320,9 +327,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("tasks", help="write config.xml and the check/test task files")
     t.add_argument("--force", action="store_true", help="rewrite existing task files")
-    c = sub.add_parser(
-        "convert", help="Label Studio JSON export -> reason/labels/<prefix>_<set>.jsonl"
-    )
+    c = sub.add_parser("convert", help="Label Studio JSON export -> label set <prefix>_<set>")
     c.add_argument("export")
     c.add_argument("--set", required=True, choices=["check", "check2", "test"])
     c.add_argument("--annotator", default="simon")

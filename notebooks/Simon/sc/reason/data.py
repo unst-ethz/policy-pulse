@@ -1,4 +1,4 @@
-"""Step 6: data for the Reason sentence classifier (label file + sentence table -> token windows).
+"""Step 6: data for the Reason sentence classifier (label sets + sentence table -> token windows).
 
 A statement becomes one or more windows of whole sentences (model A, see
 vote_rationale_decisions.md):
@@ -14,15 +14,11 @@ Only train and dev labels are loaded. `load_unlabelled("test")` is for `predict`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from sc.common import read_jsonl, sha256_file
-from sc.reason.labelstudio import LABELS_DIR, SENTENCES, load_statements
+from sc.reason.labelstudio import load_labels
+from sc.reason.sentences import load_statements
 
-DEFAULT_LABELS = [
-    LABELS_DIR / "agent_2025_2025-70-v03-sonnet-r1.jsonl",
-    LABELS_DIR / "agent_2025_2025-30-v03-sonnet-r1.jsonl",
-]
+DEFAULT_LABELS = ["agent_2025_2025-70-v03-sonnet-r1", "agent_2025_2025-30-v03-sonnet-r1"]
 MAX_SENTENCE_TOKENS = 250  # longest 2025 sentence has 165 tokens
 
 
@@ -67,36 +63,34 @@ def _statement(rows: list[dict], split: str) -> Statement:
     )
 
 
-def load_labelled(label_files: Path | list[Path] = DEFAULT_LABELS) -> dict[str, list[Statement]]:
+def load_labelled(label_sets: list[str] = DEFAULT_LABELS) -> dict[str, list[Statement]]:
     """Loads labelled statements by split ("train", "dev").
 
     Test labels are never loaded here.
 
     Raises:
-        ValueError: If a statement is in two label files, is in the test split, or has
+        ValueError: If a statement is in two label sets, is in the test split, or has
             unlabelled sentences.
     """
-    if isinstance(label_files, Path):
-        label_files = [label_files]
     st = load_statements()
     by_statement: dict[str, list[dict]] = {}
     source: dict[str, str] = {}
-    for label_file in label_files:
-        for r in read_jsonl(label_file):
+    for label_set in label_sets:
+        for r in load_labels(label_set):
             sid = r["statement_id"]
-            if source.setdefault(sid, label_file.name) != label_file.name:
-                raise ValueError(f"{sid} is in {source[sid]} and in {label_file.name}")
+            if source.setdefault(sid, label_set) != label_set:
+                raise ValueError(f"{sid} is in {source[sid]} and in {label_set}")
             by_statement.setdefault(sid, []).append(r)
-    label_file = Path(", ".join(f.name for f in label_files))  # used in error messages
+    names = ", ".join(label_sets)  # for error messages
     out: dict[str, list[Statement]] = {"train": [], "dev": []}
     for sid, labs in sorted(by_statement.items()):
         rows = st[sid]
         split = rows[0]["split"]
         if split not in out:
-            raise ValueError(f"{label_file.name}: {sid} is in split {split!r}; only train and dev")
+            raise ValueError(f"{names}: {sid} is in split {split!r}; only train and dev")
         lab = {r["sentence_id"]: r for r in labs}
         if set(lab) != {r["sentence_id"] for r in rows}:
-            raise ValueError(f"{label_file.name}: {sid} does not label every sentence")
+            raise ValueError(f"{names}: {sid} does not label every sentence")
         s = _statement(rows, split)
         s.labels = [int(lab[x]["label"]) for x in s.sentence_ids]
         keys = [i for i, x in enumerate(s.sentence_ids) if lab[x]["key"]]
@@ -143,8 +137,3 @@ def windows(statement: Statement, tok, max_len: int = 512) -> list[Window]:
             nxt += 1
         start = min(max(nxt, start + 1), end)
     return out
-
-
-def sentences_table_sha() -> str:
-    """Return the SHA-256 of the sentence table."""
-    return sha256_file(SENTENCES)

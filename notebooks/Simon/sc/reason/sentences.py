@@ -1,30 +1,35 @@
 """Step 6: write the frozen sentence table the reason model is labelled and trained on.
 
 Labels point to sentence IDs, so the sentences must never change once labelling starts. This script
-writes a VERSIONED copy and never overwrites it. A re-run either confirms that the frozen copy
-still matches the current code and data, or stops and says it differs. To change the sentences,
+writes a VERSIONED copy (`sc_reason_sentences`, field `version`) and never overwrites it. A re-run
+checks the frozen copy: its rows must still give the SHA-256 of its manifest (`sc_reason_versions`),
+and for every frozen sentence, `sentences[k].text` and `para` of its statement must be equal, and so
+must the statement's `text_sha256`. Else it stops and says what differs. To change the sentences,
 write a new version (`--version 2`) and keep the old labels with the old one. The splitting rules
-are in sc/splitter.py.
+are in sc/splitter.py. `load_statements()` is how the labelling and training code reads a table.
 
 Scope: statements of Council members linked to a vote on a DRAFT resolution
-(`statement_links.jsonl`, `event_type = draft`, `member = true`), before and after the vote, group
-statements included (flag `collective`). A statement linked to several drafts appears once, with
-all its drafts. The vote is NOT stored here, because the model never sees it.
+(`derived.links` to a vote event with `event_type = draft`, `speaker.affiliation` in
+`meetings.members`), before and after the vote, group statements included (flag `collective`). A
+statement linked to several drafts appears once, with all its drafts. The vote is NOT stored here,
+because the model never sees it.
 
-Offsets `start`/`end` index into the statement's `text` (hash `text_sha256`), so
-`text[start:end] == sentence`. The record version is `record_sha256`.
+The rows keep the field names of version 1, which the labelling and training code reads. Version 1
+also has `start`/`end` (offsets into the old statement text); later versions do not, because the
+statements no longer store the text in one piece.
 
 Splits, by meeting and time:
 - `train`: 2025 meetings before 1 Nov 2025 (the teacher labels these).
 - `dev`: 2025 meetings from 1 Nov 2025 (the teacher labels these).
 - `test`: all 2026 meetings (held out from the teacher).
 
-    uv run python -m sc.reason.sentences                 # writes or checks reason/sentences_v1.*
+    uv run python -m sc.reason.sentences                 # checks version 1
     uv run python -m sc.reason.sentences --version 2     # a new frozen version
 
 Run from notebooks/Simon. Background and counts: REASON_STATUS.md.
-Output in DATA_DIR/reason/: sentences_v<N>.jsonl (key `sentence_id` = `<statement_id>:<k>`),
-sentences_v<N>.manifest.json (input and output hashes, counts, rules), sentences_v<N>.sample.md.
+Output: `sc_reason_sentences` (one row per sentence, `sentence_id` = `<statement_id>:<k>`),
+`sc_reason_versions` (the manifest: hash, counts, rules), and
+DATA_DIR/reason/sentences_v<N>.sample.md (a few statements to read by eye).
 """
 
 from __future__ import annotations
@@ -36,21 +41,41 @@ import random
 import re
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
 
-from sc.common import (
-    DATA_DIR,
-    STATEMENT_LINKS,
-    STATEMENTS,
-    iter_jsonl,
-    read_jsonl,
-    sha256_file,
-)
-from sc.splitter import ABBREVIATIONS, SPLITTER_VERSION, body_start, split_sentences
+from sc.common import DATA_DIR, council_year, now
+from sc.db import MEETINGS, REASON_SENTENCES, REASON_VERSIONS, STATEMENTS, VOTE_EVENTS, db, save
+from sc.splitter import ABBREVIATIONS, SPLITTER_VERSION
 
-REASON_DIR = DATA_DIR / "reason"
+VERSION = 1  # the frozen table that the labels point to
+REASON_DIR = DATA_DIR / "reason"  # files: Label Studio, agent runs, model weights, samples
 DEV_FROM = "2025-11-01"  # first day of dev; train is 2025 before it
 TEST_YEAR = 81  # Council year 81 = 2026
+
+
+def table_rows(version: int = VERSION) -> list[dict]:
+    """Returns the rows of a frozen table in table order; exits if the version does not exist."""
+    rows = list(db()[REASON_SENTENCES].find({"version": version}, {"_id": 0, "version": 0}))
+    if not rows:
+        sys.exit(f"{REASON_SENTENCES}: no version {version}")
+    rows.sort(key=lambda r: (r["date"], r["meeting"], r["statement_id"], r["k"]))
+    return rows
+
+
+def load_statements(version: int = VERSION) -> dict[str, list[dict]]:
+    """Returns a frozen table as statement ID -> sentence rows ordered by `k`."""
+    out: dict[str, list[dict]] = {}
+    for r in table_rows(version):
+        out.setdefault(r["statement_id"], []).append(r)
+    for rows in out.values():
+        rows.sort(key=lambda r: r["k"])
+    return out
+
+
+def table_sha256(rows: list[dict]) -> str:
+    """Returns the SHA-256 of a table as JSON Lines (version 1 was frozen as such a file)."""
+    payload = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 def split_of(date: str, year: int) -> str:
     """Returns "train", "dev" or "test" for a meeting date and Council year."""
@@ -60,55 +85,83 @@ def split_of(date: str, year: int) -> str:
 
 
 def build() -> tuple[list[dict], dict]:
-    """Builds the sentence rows (sorted) and a count of problems found."""
-    links = [x for x in read_jsonl(STATEMENT_LINKS) if x["event_type"] == "draft" and x["member"]]
-    by_statement: dict[str, list[dict]] = defaultdict(list)
-    for x in links:
-        by_statement[x["statement_id"]].append(x)
-
+    """Builds the sentence rows of a new version (sorted) and a count of problems found."""
+    events = {e["_id"]: e for e in db()[VOTE_EVENTS].find()}
+    members = {m["_id"]: set(m.get("members", [])) for m in db()[MEETINGS].find({}, ["members"])}
     rows, problems = [], Counter()
-    for s in iter_jsonl(STATEMENTS):
-        sid = s["statement_id"]
-        if sid not in by_statement:
+    for s in db()[STATEMENTS].find({"source_dataset": "SC", "derived.links": {"$exists": True}}):
+        sp = s["speaker"]
+        ls = [lk for lk in s.get("derived", {}).get("links", [])
+              if events[lk["vote_event_id"]]["event_type"] == "draft"]  # fmt: skip
+        if not ls or sp["affiliation"] not in members[s["meeting"]]:
             continue
-        ls = by_statement[sid]
-        types = sorted({x["statement_type"] for x in ls})
+        types = sorted({lk["timing"].removesuffix("_vote") for lk in ls})
         if len(types) > 1:
             problems["statement both before and after"] += 1
-        text = s["text"]
-        b = body_start(text, s["speaker"])
-        if b == 0:
-            problems["no speaker prefix (kept whole text)"] += 1
+        if not sp["label"]:
+            problems["no speaker label"] += 1
+        year, date = council_year(s["date"]), s["date"].date().isoformat()
         meta = {
-            "statement_id": sid,
-            "meeting": s["symbol"],
-            "date": s["date"],
-            "year": s["year"],
-            "split": split_of(s["date"], s["year"]),
-            "role": s["role"],
-            "affiliation": s["affiliation"],
-            "ms_code": ls[0]["ms_code"],
-            "spoke_in": s["spoke_in"],
-            "collective": s["collective"],
-            "on_behalf": s["on_behalf"],
+            "statement_id": s["_id"],
+            "meeting": s["meeting"],
+            "date": date,
+            "year": year,
+            "split": split_of(date, year),
+            "role": sp["role"],
+            "affiliation": sp["affiliation_as_printed"],
+            "ms_code": sp["affiliation"],
+            "spoke_in": sp["spoke_in"],
+            "collective": sp["on_behalf_of"] is not None,
+            "on_behalf": sp["on_behalf_of"],
             "statement_type": types[0],
-            "link_scope": sorted({x["link_scope"] for x in ls}),
-            "drafts": sorted({x["draft"] for x in ls if x["draft"]}),
-            "event_ids": sorted({x["event_id"] for x in ls}),
+            "link_scope": sorted({lk["scope"] for lk in ls}),
+            "drafts": sorted({lk["symbol"] for lk in ls if lk["symbol"]}),
+            "event_ids": sorted({lk["vote_event_id"] for lk in ls}),
             "provisional": s["provisional"],
             "text_sha256": s["text_sha256"],
             "record_sha256": s["record_sha256"],
         }
-        spans = split_sentences(text, b)
-        for k, (para, a, z) in enumerate(spans):
-            sent = text[a:z]
-            assert text[a:z] == sent and sent.strip() == sent
+        n = len(s["sentences"])
+        for k, sent in enumerate(s["sentences"]):
             rows.append({
-                "sentence_id": f"{sid}:{k}", "k": k, "n_in_statement": len(spans), "para": para,
-                "start": a, "end": z, "text": sent, "n_words": len(sent.split()), **meta,
+                "sentence_id": f"{s['_id']}:{k}", "k": k, "n_in_statement": n, "para": sent["para"],
+                "text": sent["text"], "n_words": len(sent["text"].split()), **meta,
             })  # fmt: skip
     rows.sort(key=lambda r: (r["date"], r["meeting"], r["statement_id"], r["k"]))
     return rows, dict(problems)
+
+
+def check_frozen(version: int) -> Counter:
+    """Checks a frozen table: its manifest hash, and rule 4 of PIPELINE_CONSOLIDATION.md.
+
+    Returns:
+        The number of frozen sentences per problem; empty if all match.
+    """
+    rows = table_rows(version)
+    problems = Counter()
+    if table_sha256(rows) != db()[REASON_VERSIONS].find_one({"_id": version})["sha256"]:
+        problems["table differs from its manifest hash"] += 1
+    frozen = defaultdict(list)
+    for r in rows:
+        frozen[r["statement_id"]].append(r)
+    fields = ["text_sha256", "sentences.text", "sentences.para"]
+    seen = set()
+    for s in db()[STATEMENTS].find({"_id": {"$in": list(frozen)}}, fields):
+        seen.add(s["_id"])
+        rows = frozen[s["_id"]]
+        for r in rows:
+            if r["text_sha256"] != s["text_sha256"]:
+                problems["statement text changed"] += 1
+            elif r["k"] >= len(s["sentences"]):
+                problems["sentence missing"] += 1
+            elif s["sentences"][r["k"]]["text"] != r["text"]:
+                problems["sentence text differs"] += 1
+            elif s["sentences"][r["k"]]["para"] != r["para"]:
+                problems["paragraph differs"] += 1
+        if len(s["sentences"]) != rows[0]["n_in_statement"]:
+            problems["number of sentences differs"] += 1
+    problems["statement missing"] += sum(len(v) for k, v in frozen.items() if k not in seen)
+    return +problems
 
 
 def checks(rows: list[dict]) -> dict:
@@ -166,38 +219,31 @@ def sample_md(rows: list[dict], chk: dict, n: int = 3) -> str:
 
 
 def main() -> None:
-    """Writes the frozen table, or checks it against the current code and data."""
+    """Writes a new frozen table, or checks an existing one."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--version", type=int, default=1)
+    ap.add_argument("--version", type=int, default=VERSION)
     args = ap.parse_args()
 
-    REASON_DIR.mkdir(parents=True, exist_ok=True)
-    out = REASON_DIR / f"sentences_v{args.version}.jsonl"
-    manifest_path = REASON_DIR / f"sentences_v{args.version}.manifest.json"
-    sample_path = REASON_DIR / f"sentences_v{args.version}.sample.md"
-
-    rows, problems = build()
-    payload = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode()
-    digest = hashlib.sha256(payload).hexdigest()
-
-    if out.exists():
-        frozen = sha256_file(out)
-        if frozen == digest:
-            print(f"{out.name} is frozen and still matches the current code and data "
-                  f"({len(rows)} sentences).")  # fmt: skip
+    if db()[REASON_VERSIONS].find_one({"_id": args.version}):
+        problems = check_frozen(args.version)
+        if not problems:
+            print(f"sentences v{args.version} is frozen and still matches the statements.")
             return
-        print(f"STOP: {out.name} is frozen and differs from what the code produces now.\n"
-              f"  frozen {frozen[:12]}…, now {digest[:12]}…\n"
+        print(f"STOP: sentences v{args.version} is frozen and differs: {dict(problems)}\n"
               f"  Labels point to the frozen ids. Find the cause (changed statements or "
               f"splitter), then write a new version with --version {args.version + 1}.",
               file=sys.stderr)  # fmt: skip
         sys.exit(1)
 
-    out.write_bytes(payload)
+    rows, problems = build()
+    digest = table_sha256(rows)
+    docs = [{"_id": f"v{args.version}/{r['sentence_id']}", "version": args.version, **r}
+            for r in rows]  # fmt: skip
+    save(REASON_SENTENCES, docs)
     chk = checks(rows)
     manifest = {
-        "version": args.version,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "_id": args.version,
+        "created_at": now(),
         "sha256": digest,
         "n_sentences": len(rows),
         "splitter_version": SPLITTER_VERSION,
@@ -207,14 +253,14 @@ def main() -> None:
             "test_year": TEST_YEAR,
             "abbreviations": sorted(ABBREVIATIONS),
         },  # fmt: skip
-        "inputs": {p.name: sha256_file(p) for p in (STATEMENTS, STATEMENT_LINKS)},
         "counts": counts(rows),
         "problems": problems,
         "checks": {k: (v if not isinstance(v, list) else v[:50]) for k, v in chk.items()},
     }
-    manifest_path.write_text(json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
-    sample_path.write_text(sample_md(rows, chk))
-    print(f"wrote {out} ({len(rows)} sentences, sha256 {digest[:12]}…)")
+    db()[REASON_VERSIONS].insert_one(manifest)
+    REASON_DIR.mkdir(parents=True, exist_ok=True)
+    (REASON_DIR / f"sentences_v{args.version}.sample.md").write_text(sample_md(rows, chk))
+    print(f"wrote sentences v{args.version} ({len(rows)} sentences, sha256 {digest[:12]}…)")
     print(json.dumps(manifest["counts"], indent=1))
     print("problems:", problems)
 

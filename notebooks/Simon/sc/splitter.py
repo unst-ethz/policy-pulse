@@ -1,8 +1,9 @@
 """The sentence splitter of the SC scripts: one set of rules for counting and for labelling.
 
-`count.py` and `positions.py` call `sentence_texts()`, and the frozen sentence table of the reason
-model is built with `split_sentences()`. A change to the rules changes all of them (the frozen-table
-check in reason/sentences.py stops until a new version is written).
+`statements.py` stores the sentences of every statement with `split_sentences()`; `count.py`
+counts them the same way, and positions.py and the reason model read the stored ones. A change to
+the rules changes all of them: bump SPLITTER_VERSION (the frozen-table check in
+reason/sentences.py then stops until a new version is written).
 
 Per statement:
 1. The speaker prefix ("Mr. Nebenzia (Russian Federation) (spoke in Russian): ") is removed.
@@ -98,14 +99,3 @@ def split_sentences(text: str, start: int = 0) -> list[tuple[int, int, int]]:
         if b2 > a2:
             trimmed.append((p, a2, b2))
     return trimmed
-
-
-def sentence_texts(text: str, speaker: str | None = None) -> list[str]:
-    """Returns the sentences of a statement as plain strings.
-
-    The speaker prefix is removed when `speaker` is given. Page-break joins become a space.
-    """
-    return [
-        re.sub(r"\s*\n\s*", " ", text[a:b])
-        for _, a, b in split_sentences(text, body_start(text, speaker))
-    ]

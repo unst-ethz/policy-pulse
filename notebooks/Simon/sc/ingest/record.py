@@ -21,7 +21,8 @@ import re
 from collections import defaultdict
 from difflib import SequenceMatcher
 
-from sc.common import MEETING_PARAGRAPHS, MEETING_RECORDS, MEETINGS, natural_key, read_jsonl
+from sc.common import natural_key
+from sc.db import MEETING_PAGES, MEETING_PARAGRAPHS, MEETINGS, db
 from sc.ingest.countries import prefix_match
 
 LABEL_VOTE = {"in favour": "Y", "against": "N", "abstaining": "A", "abstentions": "A"}
@@ -156,14 +157,18 @@ def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
         its representative at this meeting ("France ……… Mr. Bonnafont").
     """
     members, president, reps, mode, last, pres_name = [], None, {}, None, None, None
+    bracket = None  # the President's country, while it runs over several lines
     for ln in (x.strip() for x in page1.splitlines()):
         dotted = re.match(r"^(.+?)\s*(?:\.\s*){3,}$", ln)
         if ln.startswith(("President:", "Members:")):
             mode = ln.split(":")[0].lower()
         elif ln.startswith("Agenda"):
             break
-        elif mode == "president" and re.fullmatch(r"\(.+\)", ln):
-            president = ln[1:-1].strip()
+        elif mode == "president" and (ln.startswith("(") or bracket is not None):
+            # "(United Kingdom of Great Britain" + "and Northern Ireland)" (S/PV.10101)
+            bracket = f"{bracket} {ln}" if bracket is not None else ln
+            if bracket.endswith(")"):
+                president, bracket = bracket[1:-1].strip(), None
         elif mode == "president" and dotted:
             pres_name = dotted.group(1).strip()
         elif mode == "members" and dotted:
@@ -421,6 +426,7 @@ def _new(
         "spoke_in": it["spoke_in"],
         "agenda": agenda,
         "first_para": None,
+        "first_page": None,
         "last_para": None,
         "n_paragraphs": 0,
         "paras_text": [],
@@ -432,6 +438,7 @@ def _new(
 def _extend(s: dict, j: int, it: dict, of_item: dict) -> None:
     """Adds paragraph `it` (item index `j`) to statement `s`."""
     s["first_para"] = s["first_para"] or it["para"]
+    s["first_page"] = s["first_page"] or it["page"]
     s["last_para"] = it["para"]
     s["n_paragraphs"] += 1
     s["paras_text"].append(it["text"])
@@ -525,7 +532,10 @@ def near_misses(items: list[dict], of_item: dict) -> list[dict]:
 
 
 def _set_affiliations(stmts: list[dict], members: list[str], reps: dict[str, str]) -> None:
-    """Sets `affiliation_source` and `member` on each statement, using the cover page if needed."""
+    """Sets `affiliation_source` on each statement, and the country from the cover page if needed.
+
+    Whether a speaker is a Council member is decided later, by ISO3 (`meetings.members`).
+    """
     for s in stmts:
         s["affiliation_source"] = "national statement" if s["national"] else "heading"
         if s["role"] == "speaker" and not s["affiliation"]:
@@ -540,7 +550,6 @@ def _set_affiliations(stmts: list[dict], members: list[str], reps: dict[str, str
             if c and SequenceMatcher(None, s["affiliation"].lower(), c.lower()).ratio() >= 0.75:
                 s["affiliation_source"] = f"cover (heading misspelt: {s['affiliation']})"
                 s["affiliation"] = c
-        s["member"] = any(prefix_match(s["affiliation"], m) for m in members)
 
 
 def read_record(paras: list[dict], page1: str) -> dict:
@@ -552,8 +561,8 @@ def read_record(paras: list[dict], page1: str) -> dict:
 
     Returns:
         A dict with `members`, `president`, `statements`, `events` (with before/after blocks),
-        `unattached` (statements of a country that belong to no vote), `speakers` and
-        `near_misses`.
+        `unattached` (statements of a country that belong to no vote), `speakers`, `headings`
+        (the agenda items, in order) and `near_misses`.
     """
     members, president, reps = composition(page1)
     items = turns(paras)
@@ -562,7 +571,8 @@ def read_record(paras: list[dict], page1: str) -> dict:
     events = vote_events(items)
     unattached = attach_statements(items, events, of_item)
     for ev in events:
-        ev["first_para"] = items[ev["call"] if ev["call"] is not None else ev["roll_start"]]["para"]
+        first = items[ev["call"] if ev["call"] is not None else ev["roll_start"]]
+        ev["first_para"], ev["first_page"] = first["para"], first["page"]
         ev["last_para"] = items[_end(ev)]["para"]
     speakers = {s["affiliation"] for s in stmts if s["role"] == "speaker" and s["affiliation"]}
     return {
@@ -572,17 +582,19 @@ def read_record(paras: list[dict], page1: str) -> dict:
         "events": events,
         "unattached": [s for s in unattached if s["affiliation"]],
         "speakers": speakers,
+        "headings": list(dict.fromkeys(it["text"] for it in items if it["kind"] == "heading")),
         "near_misses": near_misses(items, of_item),
     }
 
 
 def load_records() -> list[tuple[dict, dict]]:
-    """Returns (meeting row, `read_record` result) for every meeting with parsed paragraphs."""
-    meetings = {m["symbol"]: m for m in read_jsonl(MEETINGS)}
+    """Returns (meeting document, `read_record` result) for every meeting with paragraphs."""
+    meetings = {m["_id"]: m for m in db()[MEETINGS].find()}
     paras = defaultdict(list)
-    for p in read_jsonl(MEETING_PARAGRAPHS):
+    for p in db()[MEETING_PARAGRAPHS].find({}, {"_id": 0}).sort([("symbol", 1), ("para", 1)]):
         paras[p["symbol"]].append(p)
-    page1 = {r["symbol"]: (r["pages"] or [""])[0] for r in read_jsonl(MEETING_RECORDS)}
+    page1 = {r["_id"]: (r["pages"] or [""])[0]
+             for r in db()[MEETING_PAGES].find({}, {"pages": {"$slice": 1}})}  # fmt: skip
     return [
         (meetings[s], read_record(paras[s], page1.get(s, "")))
         for s in sorted(paras, key=natural_key)

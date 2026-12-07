@@ -1,21 +1,25 @@
 """Finds the position a delegation states about its vote and checks it against the record.
 
 This is a check, not a data source. The vote of a country always comes from the roll call or the
-catalogue (event_votes). A stated position that matches the recorded vote confirms the statement
-cut, the country and the vote link; a `differs` is almost always a bug. The cue sentence ("we
-abstained because …") also points to the reason.
+catalogue (`vote_events.votes`). A stated vote that matches the recorded vote confirms the
+statement cut, the country and the vote link; a `differs` is almost always a bug. The cue sentence
+("we abstained because …") also points to the reason.
 
-For each link of a Council member's own statement (no group statements, no non-members), a
+For each link of a Council member's statement (group statements included: a statement counts for
+the country that gives it; no non-members), a
 sentence is matched against cues whose subject is the speaker's side ("we", "my delegation", the
-country's name). The cue list, its exceptions and the cases are in RULES.md (stated position) and
+country's name). The cue list, its exceptions and the cases are in RULES.md (stated vote) and
 PECULIARITIES.md (4.9 to 4.13).
 
-`consistency` is `consistent`, `differs`, `no position stated`, `ambiguous` or `not comparable`.
-Every `differs`, `ambiguous` and conflict goes to positions_review.md.
+Each cue becomes a `StatedVote` on the sentence that holds it (`sentences[k].stated_votes`). The
+comparison with the recorded vote is not stored (computed on read); for the review it is
+`consistent`, `differs`, `no_position_stated`, `ambiguous` or `not_comparable`. Every `differs`,
+`ambiguous` and conflict goes to positions_review.md.
 
     uv run python -m sc.ingest.positions      # after links.py
 
-Output: statement_positions.jsonl (key `link_id`), positions_review.md.
+Output: `statements` (`sentences[].stated_votes`, `derived.stated_votes_at` only),
+positions_review.md.
 """
 
 from __future__ import annotations
@@ -23,18 +27,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from sc.common import (
-    EVENT_VOTES,
-    POSITIONS_REVIEW,
-    STATEMENT_LINKS,
-    STATEMENT_POSITIONS,
-    STATEMENTS,
-    VOTE_EVENTS,
-    read_jsonl,
-    resolution_number,
-    write_jsonl,
-)
-from sc.splitter import sentence_texts
+from pymongo import UpdateOne
+
+from sc.common import POSITIONS_REVIEW, now, resolution_number
+from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db
 
 # What a position verb must be about: "it", or "the/this … draft resolution/resolution/text/…".
 OBJ = (
@@ -103,22 +99,24 @@ def subject_pattern(affiliation: str) -> str:
 
 
 def cues_in(
-    text: str,
+    sentences: list[tuple[str, set]],
     affiliation: str,
     link: dict,
     other_refs: set,
     n_amendments: int = 1,
-    speaker: str | None = None,
 ) -> list[dict]:
     """Finds the position cues in a statement for one link.
 
     Args:
-        text: The statement text.
-        affiliation: The country of the speaker.
-        link: The statement_links row.
+        sentences: The sentences of the statement (page-break joins as a space), each with the
+            documents it names (refs()).
+        affiliation: The country of the speaker, as printed.
+        link: The link, with the event's `draft`, `resolution`, `event_type`, `cluster_size`.
         other_refs: Draft symbols and resolution numbers of the meeting's other votes.
         n_amendments: Number of amendments voted in the cluster of the link.
-        speaker: The speaker heading, removed from the first sentence.
+
+    Returns:
+        One cue per matching sentence, with its index `k`.
     """
     subject = subject_pattern(affiliation)
     own = {
@@ -127,8 +125,8 @@ def cues_in(
     }
     possessive = rf"(?:\bour|\b(?:{own_names(affiliation)})[’']s)\s+({'|'.join(POSSESSIVE)})"
     found = []
-    for sent in sentence_texts(text, speaker):
-        if not about_event(sent, link, own, other_refs):
+    for k, (sent, refs) in enumerate(sentences):
+        if not about_event(sent, refs, link, own, other_refs):
             continue
         hit = None
         for position, verb in CUES:
@@ -143,11 +141,12 @@ def cues_in(
         if hit:
             found.append(
                 {
+                    "k": k,
                     "position": hit[0],
                     "cue": sent.strip(),
                     "intended": bool(INTENDED.search(hit[1])),
-                    "ambiguous": ambiguous(sent, link, own, n_amendments),
-                    "foreign_ref": bool(refs_in(sent) - own),
+                    "ambiguous": ambiguous(sent, refs, link, own, n_amendments),
+                    "foreign_ref": bool(refs - own),
                 }
             )
     return found
@@ -159,19 +158,22 @@ def other_document(after_verb: str, own: set) -> bool:
     return bool(m) and (m.group(1) or m.group(2)) not in own
 
 
-def refs_in(sent: str) -> set:
-    """Returns the draft symbols and resolution numbers that a sentence names."""
-    return set(re.findall(r"S/\d{4}/\d+", sent)) | set(re.findall(r"resolution (\d{4})\b", sent))
+def refs(mentions: list[str]) -> set:
+    """Returns the draft symbols and resolution numbers in a sentence's `mentions` (links.py).
+
+    Resolutions become their number ('S/RES/2774(2025)' gives '2774'), as a speech often omits
+    the year.
+    """
+    return {resolution_number(m) or m for m in mentions}
 
 
-def about_event(sent: str, link: dict, own: set, other_refs: set) -> bool:
+def about_event(sent: str, refs: set, link: dict, own: set, other_refs: set) -> bool:
     """Tells whether a sentence is about this event.
 
     A sentence is skipped when it names another vote of the meeting. Inside a cluster it must also
     fit the event type: amendments for an amendment, procedure for a procedural vote, neither for
     the draft.
     """
-    refs = refs_in(sent)
     if refs & other_refs and not refs & own:
         return False
     if link["cluster_size"] == 1:
@@ -184,7 +186,7 @@ def about_event(sent: str, link: dict, own: set, other_refs: set) -> bool:
     return not is_amendment
 
 
-def ambiguous(sent: str, link: dict, own: set, n_amendments: int) -> bool:
+def ambiguous(sent: str, refs: set, link: dict, own: set, n_amendments: int) -> bool:
     """Tells whether a sentence is about one of several amendments, with no symbol to tell which.
 
     Example: 'Guyana voted in support of the third amendment presented by …' (S/PV.9866).
@@ -193,7 +195,7 @@ def ambiguous(sent: str, link: dict, own: set, n_amendments: int) -> bool:
         link["event_type"] == "amendment"
         and n_amendments > 1
         and bool(ONE_AMENDMENT.search(sent))
-        and not set(re.findall(r"S/\d{4}/\d+", sent)) & own
+        and not {r for r in refs if r.startswith("S/")} & own
     )
 
 
@@ -214,25 +216,22 @@ def combine(cues: list[dict]) -> str | None:
 
 
 def position_row(
-    link: dict, statement: dict, other_refs: set, n_amendments: int, recorded: str | None
+    link: dict,
+    sentences: list[tuple[str, set]],
+    other_refs: set,
+    n_amendments: int,
+    recorded: str | None,
 ) -> dict:
-    """Returns the statement_positions row of one link.
+    """Returns the review row of one link: the cues and their comparison with the recorded vote.
 
     Args:
-        link: The statement_links row.
-        statement: The statements.jsonl row of the link.
+        link: The link, with the statement and event fields that cues_in() and the review need.
+        sentences: The sentences of the statement, with the documents they name.
         other_refs: Draft symbols and resolution numbers of the meeting's other votes.
         n_amendments: Number of amendments voted in the cluster of the link.
         recorded: The recorded vote of the country at this event, or None.
     """
-    cues = cues_in(
-        statement["text"],
-        link["affiliation"],
-        link,
-        other_refs,
-        n_amendments,
-        speaker=statement["speaker"],
-    )
+    cues = cues_in(sentences, link["affiliation"], link, other_refs, n_amendments)
     clear = [c for c in cues if not c["ambiguous"]]
     stated = combine(clear or cues)
     # Conflict: drop cues from sentences naming another document ("we abstained during the
@@ -240,63 +239,94 @@ def position_row(
     if stated == "conflicting" and (only_own := [c for c in clear if not c["foreign_ref"]]):
         clear, stated = only_own, combine(only_own)
     if stated is None:
-        consistency = "no position stated"
+        consistency = "no_position_stated"
     elif not clear:
         consistency = "ambiguous"  # only cues about "the amendment", and there are several
     elif recorded is None or stated == "conflicting":
-        consistency = "not comparable"
+        consistency = "not_comparable"
     else:
         consistency = "consistent" if recorded in CONSISTENT[stated] else "differs"
     return {
-        "link_id": link["link_id"],
+        "link_id": f"{link['vote_event_id']}~{link['statement_id'].split('#')[1]}",
         "statement_id": link["statement_id"],
-        "event_id": link["event_id"],
-        "meeting": link["meeting"],
-        "ms_code": link["ms_code"],
-        "statement_type": link["statement_type"],
-        "link_scope": link["link_scope"],
+        "vote_event_id": link["vote_event_id"],
         "event_type": link["event_type"],
+        "timing": link["timing"],
+        "iso_code": link["iso_code"],
         "stated_position": stated,
-        "intended": any(c["intended"] for c in cues),
-        "cue": (clear or cues)[0]["cue"] if cues else None,
         "all_cues": cues,
         "recorded_vote": recorded,
         "consistency": consistency,
     }
 
 
-def main() -> None:
-    """Writes statement_positions.jsonl and positions_review.md."""
-    stmts = {s["statement_id"]: s for s in read_jsonl(STATEMENTS)}
-    votes = {(v["event_id"], v["ms_code"]): v["ms_vote"] for v in read_jsonl(EVENT_VOTES)}
-    events = read_jsonl(VOTE_EVENTS)
-    n_amendments = Counter(e["cluster"] for e in events if e["event_type"] == "amendment")
-    refs_of = {
-        e["event_id"]: {r for r in (e["draft"], resolution_number(e["resolution"])) if r}
-        for e in events
+def stated_vote(cue: dict, vote_event_id: str) -> dict:
+    """Returns the StatedVote of one cue."""
+    return {
+        "vote_event_id": vote_event_id,
+        "vote": "not_Y" if cue["position"] == "notY" else cue["position"],
+        "intended": cue["intended"],
+        "ambiguous": cue["ambiguous"],
     }
-    rows = []
-    for ln in read_jsonl(STATEMENT_LINKS):
-        if not ln["member"] or ln["collective"] or not ln["ms_code"]:
-            continue  # only a member's own statement with a known country code
-        others = {
-            r
-            for eid, rs in refs_of.items()
-            if eid.split("#")[0] == ln["meeting"] and eid != ln["event_id"]
-            for r in rs
-        }
-        recorded = votes.get((ln["event_id"], ln["ms_code"]))
-        rows.append(
-            position_row(
-                ln, stmts[ln["statement_id"]], others, n_amendments[ln["cluster"]], recorded
-            )
-        )
 
-    write_jsonl(STATEMENT_POSITIONS, rows)
+
+def main() -> None:
+    """Writes the stated votes into the statements, and positions_review.md."""
+    events = {e["_id"]: e for e in db()[VOTE_EVENTS].find()}
+    members = {m["_id"]: set(m.get("members", [])) for m in db()[MEETINGS].find({}, ["members"])}
+    cluster_size = Counter(e["cluster"] for e in events.values())
+    n_amendments = Counter(e["cluster"] for e in events.values() if e["event_type"] == "amendment")
+    refs_of = {
+        eid: {r for r in (e["draft"], resolution_number(e["resolution"])) if r}
+        for eid, e in events.items()
+    }
+    rows, ops, at = [], [], now()
+    linked = {"source_dataset": "SC", "derived.links": {"$exists": True}}
+    fields = ["meeting", "speaker", "derived.links", "sentences.text", "sentences.mentions"]
+    for st in db()[STATEMENTS].find(linked, fields):
+        sp = st["speaker"]
+        if sp["affiliation"] not in members[st["meeting"]]:
+            continue  # only a Council member's statement with a known country code
+        sentences = [(re.sub(r"\s*\n\s*", " ", x["text"]), refs(x.get("mentions", [])))
+                     for x in st["sentences"]]  # fmt: skip
+        stated: dict[int, list[dict]] = {}
+        for lk in st["derived"]["links"]:
+            ev = events[lk["vote_event_id"]]
+            link = {
+                **lk,
+                "statement_id": st["_id"],
+                "event_type": ev["event_type"],
+                "draft": ev["draft"],
+                "cluster_size": cluster_size[ev["cluster"]],
+                "affiliation": sp["affiliation_as_printed"],
+                "iso_code": sp["affiliation"],
+            }
+            others = {
+                r
+                for eid, rs in refs_of.items()
+                if events[eid]["meeting"] == st["meeting"] and eid != ev["_id"]
+                for r in rs
+            }
+            row = position_row(link, sentences, others, n_amendments[ev["cluster"]],
+                               ev["votes"].get(sp["affiliation"]))  # fmt: skip
+            rows.append(row)
+            for cue in row["all_cues"]:
+                stated.setdefault(cue["k"], []).append(stated_vote(cue, ev["_id"]))
+        if stated:
+            update = {f"sentences.{k}.stated_votes": v for k, v in stated.items()}
+            update["derived.stated_votes_at"] = at
+            ops.append(UpdateOne({"_id": st["_id"]}, {"$set": update}))
+
+    clear(["sentences.$[].stated_votes", "derived.stated_votes_at"])
+    if ops:
+        db()[STATEMENTS].bulk_write(ops, ordered=False)
     POSITIONS_REVIEW.write_text(review(rows), encoding="utf-8")
     c = Counter(r["consistency"] for r in rows)
     print(f"{len(rows)} member links: " + ", ".join(f"{n} {k}" for k, n in c.most_common()))
-    print(f"-> {STATEMENT_POSITIONS}\n-> {POSITIONS_REVIEW}")
+    print(f"{sum(len(r['all_cues']) for r in rows)} stated votes in "
+          f"{sum(bool(r['all_cues']) for r in rows)} links, "
+          f"{len({r['statement_id'] for r in rows if r['all_cues']})} statements")  # fmt: skip
+    print(f"-> {POSITIONS_REVIEW}")
 
 
 def summary(rows: list[dict]) -> str:
@@ -308,7 +338,7 @@ def summary(rows: list[dict]) -> str:
         f"{len(rows)} links; {with_pos} state a position ({with_pos / max(len(rows), 1):.0%}). "
         f"Comparable with the recorded vote: {comparable}, of which consistent {c['consistent']} "
         f"({c['consistent'] / max(comparable, 1):.1%}), differs {c['differs']}. "
-        f"Not comparable: {c['not comparable']} (conflicting cues or no vote). "
+        f"Not comparable: {c['not_comparable']} (conflicting cues or no vote). "
         f"Ambiguous: {c['ambiguous']} (a sentence about one amendment in a cluster of several)."
     )
 
@@ -317,7 +347,7 @@ def review(rows: list[dict]) -> str:
     """Returns the Markdown text of positions_review.md."""
     drafts = [r for r in rows if r["event_type"] == "draft"]
     out = [
-        "# Stated positions: review (Execution step 5)",
+        "# Stated votes: review (Execution step 5)",
         "",
         "Links of Council members' own statements. **Scope: draft votes** (what the app shows and "
         "the plan evaluates); amendment and procedural votes are scaffolding, counted separately.",
@@ -329,13 +359,12 @@ def review(rows: list[dict]) -> str:
         "Exit criterion (draft votes): every `differs` reviewed; ≥97 % of stated positions "
         "correct.",
         "",
-        "| Kind of vote | Statement type | Links | With position | Consistent | Differs "
-        "| Ambiguous |",
+        "| Kind of vote | Timing | Links | With position | Consistent | Differs | Ambiguous |",
         "|---|---|---|---|---|---|---|",
     ]
     for kind in ("draft", "amendment", "procedural"):
-        for t in ("before", "after"):
-            rs = [r for r in rows if r["event_type"] == kind and r["statement_type"] == t]
+        for t in ("before_vote", "after_vote"):
+            rs = [r for r in rows if r["event_type"] == kind and r["timing"] == t]
             if rs:
                 n = Counter(r["consistency"] for r in rs)
                 out.append(
@@ -345,7 +374,7 @@ def review(rows: list[dict]) -> str:
     check = [
         r
         for r in rows
-        if r["consistency"] in ("differs", "not comparable", "ambiguous") and r["stated_position"]
+        if r["consistency"] in ("differs", "not_comparable", "ambiguous") and r["stated_position"]
     ]
     out += ["", f"## To review ({len(check)})", ""]
     if check:
@@ -358,7 +387,7 @@ def review(rows: list[dict]) -> str:
                 "|", "/"
             )
             out.append(
-                f"| {r['link_id']} | {r['event_type']} | {r['ms_code']} | {r['recorded_vote']} | "
+                f"| {r['link_id']} | {r['event_type']} | {r['iso_code']} | {r['recorded_vote']} | "
                 f"{r['stated_position']} | {r['consistency']} | {cue[:400]} |"
             )
     return "\n".join(out) + "\n"

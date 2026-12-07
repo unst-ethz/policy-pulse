@@ -1,15 +1,16 @@
 """Links each statement to the vote events it was made about.
 
 A statement in the block before or after a cluster of votes (record.attach_statements) is linked
-to every event of that cluster. `link_scope` says how specific the link is: `single`, `amendment`
-or `procedural` for a cluster of one vote, `cluster` when the block covers several votes and the
-speech may mean any of them. `mentions_event` is true when the speech names the draft symbol or
-the resolution number of the event.
+to every event of that cluster. `scope` is `single` for a cluster of one vote and `cluster` when
+the block covers several votes and the speech may mean any of them (the event type is in the vote
+event). The links go into the statement: `derived.links` (Janic's Link, plus `vote_event_id`,
+`timing` and `scope`). The script also writes `sentences[].mentions`: the draft and resolution
+symbols that a sentence names.
 
-    uv run python -m sc.ingest.links      # after count.py, statements.py and countries.py
+    uv run python -m sc.ingest.links      # after count.py and statements.py
 
 Output:
-- statement_links.jsonl  one row per (statement, event) link, key `link_id`
+- `statements`           `derived.links`, `derived.links_at`, `sentences[].mentions` (only these)
 - links_review.csv       one row per (statement, block) for the manual check (`check`, `note`).
   Blocks about a draft vote come first; blocks about amendments or procedure only come last.
 """
@@ -18,22 +19,14 @@ from __future__ import annotations
 
 import csv
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 
-from sc.common import (
-    LINKS_REVIEW,
-    STATEMENT_LINKS,
-    STATEMENTS,
-    VOTE_EVENTS,
-    docs_url,
-    read_jsonl,
-    resolution_number,
-    write_jsonl,
-)
-from sc.ingest.countries import load_table
+from pymongo import UpdateOne
+
+from sc.common import LINKS_REVIEW, docs_url, now, statement_id, vote_event_id
+from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db
 from sc.ingest.record import load_records
 
-SINGLE_SCOPE = {"draft": "single", "amendment": "amendment", "procedural": "procedural"}
 REVIEW_FIELDS = [
     "meeting",
     "url",
@@ -43,141 +36,130 @@ REVIEW_FIELDS = [
     "events",
     "statement_id",
     "affiliation",
-    "ms_code",
+    "iso_code",
     "member",
-    "collective",
+    "on_behalf_of",
     "first_para",
     "excerpt",
     "check",
     "note",
 ]
+DRAFT = re.compile(r"\bS/\d{4}/\d+(?:/Rev\.\d+)?(?![\d/])")
+RESOLUTION = re.compile(r"\b[Rr]esolution (\d{1,4})(?: \((\d{4})\))?(?!\d)")
 
 
-def mentions(text: str, ev: dict) -> bool:
-    """Tells whether the text names the draft (S/2025/112) or resolution (2774) of the event."""
-    names = []
-    if ev["draft"]:
-        names.append(re.escape(ev["draft"]))
-    if number := resolution_number(ev["resolution"]):
-        names.append(rf"resolution {number}\b")
-    return bool(names) and bool(re.search("|".join(names), text))
+def mentions_in(sentence: str) -> list[str]:
+    """Returns the draft and resolution symbols a sentence names, in order, without repeats.
+
+    'resolution 2774 (2025)' gives 'S/RES/2774(2025)'; without the year, 'S/RES/2774'.
+    """
+    found = [(m.start(), m.group()) for m in DRAFT.finditer(sentence)]
+    found += [
+        (m.start(), f"S/RES/{m.group(1)}" + (f"({m.group(2)})" if m.group(2) else ""))
+        for m in RESOLUTION.finditer(sentence)
+    ]
+    return list(dict.fromkeys(sym for _, sym in sorted(found)))
 
 
-def link_rows(
-    meeting: dict, record: dict, stmts: dict, events: dict, codes: dict
-) -> tuple[list[dict], list[dict]]:
-    """Returns the statement_links rows and the links_review rows of one meeting.
+def meeting_links(symbol: str, record: dict, events: dict) -> dict[str, list[tuple[str, dict]]]:
+    """Returns the links of one meeting: statement id -> [(block, Link)].
 
     Args:
-        meeting: The meeting row from meetings.jsonl.
+        symbol: The meeting.
         record: The result of record.read_record() for the meeting.
-        stmts: The statements.jsonl rows by `statement_id`.
-        events: The vote_events.jsonl rows by `event_id`.
-        codes: Country name to ISO3 (countries.load_table()).
+        events: The vote_events documents by `_id`.
     """
-    symbol = meeting["symbol"]
-    ids = {id(ev): f"{symbol}#{k}" for k, ev in enumerate(record["events"], 1)}
+    ids = {id(ev): vote_event_id(symbol, k) for k, ev in enumerate(record["events"], 1)}
     clusters: dict[int, list[dict]] = {}
     for ev in record["events"]:
         clusters.setdefault(ev["cluster"], []).append(ev)
 
-    links, review = [], []
+    out: dict[str, list[tuple[str, dict]]] = defaultdict(list)
     for evs in clusters.values():
         cluster_events = [events[ids[id(ev)]] for ev in evs]
         blocks = (("before", evs[0]["before"]), ("after", evs[-1]["after"]))
         for block, block_stmts in blocks:
             for s in block_stmts:
-                st = stmts[f"{symbol}#s{s['seq']}"]
-                code = codes.get(st["affiliation"]) if st["affiliation"] else None
                 for ev in cluster_events:
-                    scope = (
-                        SINGLE_SCOPE.get(ev["event_type"], "unclear")
-                        if len(evs) == 1
-                        else "cluster"
-                    )
-                    links.append(
-                        {
-                            "link_id": f"{ev['event_id']}~s{s['seq']}",
-                            "statement_id": st["statement_id"],
-                            "event_id": ev["event_id"],
-                            "meeting": symbol,
-                            "date": meeting["date"],
-                            "year": meeting["year"],
-                            "statement_type": block,  # before | after the vote
-                            "link_scope": scope,
-                            "cluster": ev["cluster"],
-                            "cluster_size": len(evs),
-                            "event_type": ev["event_type"],
-                            "draft": ev["draft"],
-                            "resolution": ev["resolution"],
-                            "mentions_event": mentions(st["text"], ev),
-                            "role": st["role"],  # speaker | national
-                            "affiliation": st["affiliation"],
-                            "ms_code": code,
-                            "member": st["member"],
-                            "collective": st["collective"],
-                            "on_behalf": st["on_behalf"],
-                            "source": "record",
-                            "provisional": st["provisional"],
-                            "record_sha256": st["record_sha256"],
-                            "link_method": "record_structure",
-                        }
-                    )
-                review.append(
-                    {
-                        "meeting": symbol,
-                        "url": docs_url(symbol),
-                        "block": block,
-                        "draft_vote": "yes"
-                        if any(e["event_type"] == "draft" for e in cluster_events)
-                        else "no",
-                        "event_types": ", ".join(sorted({e["event_type"] for e in cluster_events})),
-                        "events": "; ".join(
-                            f"{e['event_id']} {e['event_type']} {e['draft'] or ''}".strip()
-                            for e in cluster_events
-                        ),
-                        "statement_id": st["statement_id"],
-                        "affiliation": st["affiliation"],
-                        "ms_code": code or "",
-                        "member": st["member"],
-                        "collective": st["collective"],
-                        "first_para": st["first_para"],
-                        "excerpt": st["text"][:200].replace("\n", " "),
-                        "check": "",
-                        "note": "",
+                    link = {
+                        "symbol": ev["draft"],
+                        "kind": "draft",
+                        "resolution": ev["resolution"],
+                        "vote_event_id": ev["_id"],
+                        "timing": f"{block}_vote",
+                        "scope": "single" if len(evs) == 1 else "cluster",
+                        "method": "vote_adjacent",
+                        "score": None,
                     }
-                )
-    return links, review
+                    out[statement_id(symbol, s["seq"])].append((block, link))
+    return out
+
+
+def review_rows(st: dict, members: set, block: str, cluster_events: list[dict]) -> dict:
+    """Returns the links_review row of one statement and one block."""
+    sp = st["speaker"]
+    excerpt = " ".join([sp["label"] or ""] + [x["text"] for x in st["sentences"][:3]])
+    return {
+        "meeting": st["meeting"],
+        "url": docs_url(st["meeting"]),
+        "block": block,
+        "draft_vote": "yes" if any(e["event_type"] == "draft" for e in cluster_events) else "no",
+        "event_types": ", ".join(sorted({e["event_type"] for e in cluster_events})),
+        "events": "; ".join(
+            f"{e['_id']} {e['event_type']} {e['draft'] or ''}".strip() for e in cluster_events
+        ),
+        "statement_id": st["_id"],
+        "affiliation": sp["affiliation_as_printed"],
+        "iso_code": sp["affiliation"] or "",
+        "member": sp["affiliation"] in members,
+        "on_behalf_of": sp["on_behalf_of"] or "",
+        "first_para": st["position"]["paragraph"],
+        "excerpt": excerpt.strip()[:200].replace("\n", " "),
+        "check": "",
+        "note": "",
+    }
 
 
 def main() -> None:
-    """Writes statement_links.jsonl and links_review.csv for all parsed meetings."""
-    stmts = {s["statement_id"]: s for s in read_jsonl(STATEMENTS)}
-    events = {e["event_id"]: e for e in read_jsonl(VOTE_EVENTS)}
-    codes = load_table()
-
-    links, review = [], []
+    """Writes the links and mentions into the statements, and links_review.csv."""
+    events = {e["_id"]: e for e in db()[VOTE_EVENTS].find()}
+    members = {m["_id"]: set(m.get("members", [])) for m in db()[MEETINGS].find({}, ["members"])}
+    links: dict[str, list[tuple[str, dict]]] = {}
     for meeting, record in load_records():
-        meeting_links, meeting_review = link_rows(meeting, record, stmts, events, codes)
-        links += meeting_links
-        review += meeting_review
+        links |= meeting_links(meeting["_id"], record, events)
 
-    write_jsonl(STATEMENT_LINKS, links)
+    at, review, ops = now(), [], []
+    fields = ["meeting", "speaker", "position", "sentences.text"]
+    for st in db()[STATEMENTS].find({"source_dataset": "SC"}, fields):
+        update = {
+            f"sentences.{k}.mentions": found
+            for k, sent in enumerate(st["sentences"])
+            if (found := mentions_in(sent["text"]))
+        }
+        if st["_id"] in links:
+            update |= {"derived.links": [lk for _, lk in links[st["_id"]]], "derived.links_at": at}
+            by_block: dict[str, list[dict]] = defaultdict(list)
+            for block, lk in links[st["_id"]]:
+                by_block[block].append(events[lk["vote_event_id"]])
+            review += [review_rows(st, members[st["meeting"]], b, evs)
+                       for b, evs in by_block.items()]  # fmt: skip
+        if update:
+            ops.append(UpdateOne({"_id": st["_id"]}, {"$set": update}))
+
+    clear(["derived.links", "derived.links_at", "sentences.$[].mentions"])
+    db()[STATEMENTS].bulk_write(ops, ordered=False)
     review.sort(key=lambda r: r["draft_vote"] != "yes")  # stable: record order within each part
     with LINKS_REVIEW.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=REVIEW_FIELDS)
         w.writeheader()
         w.writerows(review)
-    scope = Counter(r["link_scope"] for r in links)
-    no_code = {r["affiliation"] for r in links if r["affiliation"] and not r["ms_code"]}
+    scope = Counter(lk["scope"] for ls in links.values() for _, lk in ls)
     print(
-        f"{len(links)} links ({len(review)} statement-block pairs to review, "
-        f"{sum(r['draft_vote'] == 'yes' for r in review)} about a draft vote): "
+        f"{scope.total()} links in {len(links)} statements ({len(review)} statement-block pairs "
+        f"to review, {sum(r['draft_vote'] == 'yes' for r in review)} about a draft vote): "
         + ", ".join(f"{n} {k}" for k, n in scope.most_common())
     )
-    if no_code:
-        print(f"no ISO3 code yet (country_names.csv): {sorted(no_code)}")
-    print(f"-> {STATEMENT_LINKS}\n-> {LINKS_REVIEW}")
+    print(f"-> {LINKS_REVIEW}")
 
 
 if __name__ == "__main__":

@@ -1,34 +1,44 @@
-"""Builds the vote events of each meeting, their votes, and a report of the checks.
+"""Builds the vote events of each meeting, the SC resolutions, and a report of the checks.
 
 Combines the catalogue (catalog.py: drafts, voting data, speech index) with the meeting record
 (record.py on paragraphs.py output). SOURCES.md says which field comes from where.
 
     uv run python -m sc.ingest.count
 
-Output: vote_events.jsonl, event_votes.jsonl, count_report.md (see README.md / SOURCES.md).
+Output: `vote_events` (schema.VoteEvent, the votes inside), the SC rows of `resolutions`
+(schema.Resolution), count_report.md (see README.md / SOURCES.md). count.py owns these documents
+whole.
 """
 
 from __future__ import annotations
 
+import hashlib
 import statistics
 from collections import Counter, defaultdict
 from datetime import date
 
 from sc.common import (
+    COUNT_REPORT,
+    PERMANENT_MEMBERS,
+    council_year,
+    natural_key,
+    now,
+    to_date,
+    vote_event_id,
+)
+from sc.db import (
     CATALOG_DRAFTS,
     CATALOG_SPEECHES,
     CATALOG_VOTES,
-    COUNT_REPORT,
-    EVENT_VOTES,
     MEETINGS,
+    RESOLUTIONS,
     VOTE_EVENTS,
-    natural_key,
-    read_jsonl,
-    write_jsonl,
+    db,
+    save,
 )
-from sc.ingest.countries import CountryCodes, prefix_match, same_country
+from sc.ingest.countries import CountryTable, same_country
 from sc.ingest.record import LABEL_VOTE, load_records
-from sc.splitter import sentence_texts
+from sc.splitter import body_start, split_sentences
 
 # Reason model, step 2: published reason sentences needed for a lower 95 % bound >= 95 % precision.
 NEEDED = "~60 if none are wrong, ~125 at 98 % observed precision, ~310 at 97 %"
@@ -36,7 +46,7 @@ NEEDED = "~60 if none are wrong, ~125 at 98 % observed precision, ~310 at 97 %"
 
 def n_sentences(text: str, speaker: str | None = None) -> int:
     """Returns the number of sentences as in the reason model's table (speaker prefix removed)."""
-    return len(sentence_texts(text, speaker))
+    return len(split_sentences(text, body_start(text, speaker)))
 
 
 def by(rows: list[dict], key) -> dict:
@@ -48,36 +58,49 @@ def by(rows: list[dict], key) -> dict:
     return out
 
 
-def _vote_rows(ev: dict, members: list[str], cv: dict | None, codes, flags: list) -> list[dict]:
-    """Returns the votes of an event: catalogue voting data if it exists, else the roll call."""
-    record_votes = {}
-    for label, names in ev["lists"].items():
+def _votes(
+    ev: dict, members: list[str], cv: dict | None, names: CountryTable, flags: list
+) -> tuple[dict[str, str], str]:
+    """Returns the votes of an event (ISO3 -> vote) and their source.
+
+    The catalogue's voting data if it exists, else the roll call of the record (a member on the
+    cover page but in no list did not vote: X). When the two differ and the roll call gives the
+    result the President announced, the roll call wins: the catalogue's country votes can be wrong
+    (resolution 2838 (2026): all 15 "Y", but its own totals and the record say 13-0-2).
+    """
+    record = {}
+    for label, voters in ev["lists"].items():
         if label not in LABEL_VOTE:
-            flags.append(f"label:{label}")
-        for n in names:
-            m = next((m for m in members if prefix_match(n, m)), n)
-            record_votes[m] = LABEL_VOTE.get(label, "?")
-    record_votes |= {m: "X" for m in members if m not in record_votes and ev["lists"]}
-    record_rows = [(n, codes(n), v) for n, v in record_votes.items()]
+            flags.append(f"unknown_vote_label {label}")
+        for name in voters:
+            if code := names.iso(name):
+                record[code] = LABEL_VOTE.get(label, "?")
+            else:
+                flags.append(f"voter_without_code {name}")
+    if ev["lists"]:
+        record |= {c: "X" for c in map(names.iso, members) if c and c not in record}
     if not cv:
-        return [
-            {"ms_code": c, "ms_name": n, "ms_vote": v, "permanent_member": c in codes.permanent,
-             "source": "record"}
-            for n, c, v in record_rows
-        ]  # fmt: skip
-    if {v["ms_code"]: v["ms_vote"] for v in cv["votes"]} != {c: v for _, c, v in record_rows}:
-        flags.append("record_roll_call_differs_from_catalogue")
-    return [
-        {"ms_code": v["ms_code"], "ms_name": v["ms_name"], "ms_vote": v["ms_vote"],
-         "permanent_member": v["permanent"], "source": "catalogue"}
-        for v in cv["votes"]
-    ]  # fmt: skip
+        return record, "record"
+    catalogue = {v["ms_code"]: v["ms_vote"] for v in cv["votes"]}
+    if catalogue == record:
+        return catalogue, "catalogue"
+    flags.append("record_roll_call_differs_from_catalogue")
+    tally = Counter(record.values())
+    if record and ev["announced"] == (tally["Y"], tally["N"], tally["A"]):
+        # An error in the library's data: logged with its own code in the flagged list.
+        wrong = Counter(catalogue.values())
+        flags.append(
+            f"catalogue_votes_wrong undl_id={cv['_id']} catalogue="
+            f"{wrong['Y']}-{wrong['N']}-{wrong['A']} record={tally['Y']}-{tally['N']}-{tally['A']}"
+        )
+        return record, "record"
+    return catalogue, "catalogue"
 
 
 def _check_outcome(ev: dict, cat: dict | None, totals: tuple, flags: list) -> None:
     """Adds a flag for every disagreement between the record and the catalogue."""
     if cat and cat["resolution"] != ev["resolution"]:
-        flags.append(f"resolution record={ev['resolution']} catalogue={cat['resolution']}")
+        flags.append(f"resolution_differs record={ev['resolution']} catalogue={cat['resolution']}")
     if cat and cat["vetoed"] != (ev["outcome"] == "vetoed"):
         # The catalogue marks any draft with a permanent member's "no" as vetoed, also when it had
         # fewer than 9 votes in favour and failed anyway (S/2026/870). The record's outcome stands.
@@ -89,87 +112,175 @@ def _check_outcome(ev: dict, cat: dict | None, totals: tuple, flags: list) -> No
         flags.append("draft_not_in_catalogue")
 
 
+def issue(flag: str) -> dict:
+    """Turns a check result 'code detail…' into {code, detail}."""
+    code, _, detail = flag.partition(" ")
+    return {"code": code, "detail": detail or None}
+
+
+def sponsors(cat: dict) -> list[dict]:
+    """Returns Janic's Sponsor rows for the 710 names of a draft. No country matching here: the
+    GA job's sponsor matching fills `country_code` and `sponsor_type` later."""
+    return [
+        {"sponsor": name, "country_code": None, "sponsor_type": None, "sponsor_kind": None,
+         "source_field": "710", "draft_symbol": cat["draft"], "draft_undl_id": cat["_id"],
+         "link_method": None, "note": None}
+        for name in cat["sponsors"]
+    ]  # fmt: skip
+
+
 def merge_event(
-    ev: dict, meeting: dict, members: list[str], drafts: dict, votes: dict, codes
-) -> tuple[dict, list]:
+    ev: dict, meeting: dict, members: list[str], drafts: dict, votes: dict, names: CountryTable
+) -> tuple[dict, dict]:
     """Merges an event of the record with its catalogue entries.
 
     Args:
         ev: A vote event from record.read_record(), with `seq` added.
-        meeting: The meeting row from meetings.jsonl.
-        members: The Council members of the meeting.
+        meeting: The meeting document.
+        members: The Council members of the meeting, as printed on the cover.
         drafts: Catalogue drafts and amendments of the meeting, by draft symbol.
         votes: Catalogue voting records of the meeting, by draft symbol.
-        codes: Country name to ISO3 (countries.CountryCodes).
+        names: The reviewed country names (countries.CountryTable).
 
     Returns:
-        The vote_events row and its event_votes rows.
+        The vote_events document and the counts for the report (not stored: computed on read).
     """
     flags = list(ev["flags"])
     cat = drafts.get(ev["draft"])  # catalogue draft or amendment, if the symbol is known
     cv = votes.get(ev["draft"])  # catalogue voting data of this draft at this meeting
 
-    vote_rows = _vote_rows(ev, members, cv, codes, flags)
-    tally = Counter(r["ms_vote"] for r in vote_rows)
+    votes, vote_source = _votes(ev, members, cv, names, flags)
+    tally = Counter(votes.values())
     totals = (tally["Y"], tally["N"], tally["A"])
     if ev["announced"] and ev["announced"] != totals:
         flags.append(f"totals_mismatch announced={ev['announced']} votes={totals}")
-    if vote_rows and len(vote_rows) != 15:
-        flags.append(f"{len(vote_rows)}_voters")
+    if votes and len(votes) != 15:
+        flags.append(f"voter_count {len(votes)}")
 
     _check_outcome(ev, cat, totals, flags)
-    vetoed_by = sorted(
-        r["ms_code"] for r in vote_rows if r["ms_vote"] == "N" and r["permanent_member"]
-    )
+    vetoed_by = sorted(c for c, v in votes.items() if v == "N" and c in PERMANENT_MEMBERS)
     if ev["outcome"] == "vetoed" and not vetoed_by:
         flags.append("veto_without_permanent_no")
 
     before, after = ev["before"], ev["after"]
     if before and not ev["before_announced"]:
         flags.append("before_block_unannounced")
-    mem_after = [s for s in after if s["member"]]
-    event_id = f"{meeting['symbol']}#{ev['seq']}"
-    row = {
-        "event_id": event_id,
-        "undl_id": cv["undl_id"] if cv else None,  # catalogue voting record, as in the library
-        "meeting": meeting["symbol"],
-        "event_seq": ev["seq"],
+    symbol = meeting["_id"]
+    doc = {
+        "_id": vote_event_id(symbol, ev["seq"]),
+        "source_dataset": "SC",
+        "body": "SC",
+        "session": None,
+        "meeting": symbol,
+        "seq": ev["seq"],
         "date": meeting["date"],
-        "year": meeting["year"],
-        "event_type": cat["kind"] if cat else ev["event_type"],
+        "event_type": cat["event_type"] if cat else ev["event_type"],
         "draft": ev["draft"],
-        "amends": (cat or {}).get("amends"),
+        "amended_draft": (cat or {}).get("amended_draft"),
         "resolution": (cat or {}).get("resolution") or ev["resolution"],
+        "undl_id": cv["_id"] if cv else None,  # catalogue voting record, as in the library
         "outcome": ev["outcome"],
-        "description": (cat or {}).get("description"),
-        "agenda": (cat or {}).get("agenda"),
-        "sponsors": (cat or {}).get("sponsors", []),
-        "modality": "Vote" if vote_rows else "Without a vote",
-        "total_yes": totals[0] if vote_rows else None,
-        "total_no": totals[1] if vote_rows else None,
-        "total_abstentions": totals[2] if vote_rows else None,
-        "total_non_voting": tally["X"] if vote_rows else None,
-        "total_ms": len(vote_rows) or None,
-        "vote_note": (cv or {}).get("vote_note")
-        or (cat or {}).get("outcome_note")
-        or ("Adopted unanimously" if vote_rows and totals == (len(vote_rows), 0, 0) else None),
-        "vote_source": "catalogue" if cv else "record",
+        "title": (cat or {}).get("description"),
+        "agenda_title": (cat or {}).get("agenda"),
+        "modality": "Vote, recorded" if votes else "Without a vote",
+        "vote_note": (cv or {}).get("vote_note") or (cat or {}).get("outcome_note"),
+        "total_yes": totals[0] if votes else None,
+        "total_no": totals[1] if votes else None,
+        "total_abstentions": totals[2] if votes else None,
+        "total_non_voting": tally["X"] if votes else None,
+        "total_ms": len(votes) or None,
+        "votes": votes,
+        "vote_source": vote_source,
         "vetoed_by": vetoed_by if ev["outcome"] == "vetoed" else [],
-        "cluster": f"{meeting['symbol']}#c{ev['cluster'] + 1}",
-        "cluster_size": ev["cluster_size"],
-        "first_para": ev["first_para"],
-        "last_para": ev["last_para"],
-        "n_statements_before": sum(s["member"] for s in before),
-        "n_statements_after": len(mem_after),
-        "n_nonmember_statements": sum(not s["member"] for s in before + after),
-        "n_president_national": sum(s["national"] for s in before + after),
+        "cluster": f"{symbol}#c{ev['cluster'] + 1}",
+        "position": {
+            "page": ev["first_page"],
+            "paragraph": ev["first_para"],
+            "last_paragraph": ev["last_para"],
+        },  # fmt: skip
         "before_announced": bool(before) and ev["before_announced"],
+        "issues": [issue(f) for f in flags],
+    }
+    if cat and cat["sponsors"]:
+        doc["derived"] = {"sponsors": sponsors(cat), "sponsors_from": cat["updated"]}
+    doc["source_updated_at"] = cv["updated"] if cv else None
+    doc["inserted_at"] = now()
+    codes = {names.iso(m) for m in members} - {None}
+
+    def is_member(s: dict) -> bool:
+        return names.iso(s["affiliation"]) in codes
+
+    mem_after = [s for s in after if is_member(s)]
+    stats = {
+        "year": council_year(meeting["date"]),
+        "cluster_size": ev["cluster_size"],
+        "n_statements_before": sum(map(is_member, before)),
+        "n_statements_after": len(mem_after),
+        "n_nonmember_statements": sum(not is_member(s) for s in before + after),
+        "n_president_national": sum(s["national"] for s in before + after),
         "n_sentences_after": sum(n_sentences(s["text"], s["speaker"]) for s in mem_after),
         "speakers_before": [s["affiliation"] for s in before],
         "speakers_after": [s["affiliation"] for s in after],
-        "parse_flags": flags,
     }
-    return row, [{"event_id": event_id, **v} for v in vote_rows]
+    return doc, stats
+
+
+def resolution_docs(cat_votes: list[dict], drafts: list[dict], events: list[dict]) -> list[dict]:
+    """Returns the SC rows of `resolutions`: one per catalogue voting record of a resolution.
+
+    The votes stay in vote_events (one source, D4). A resolution whose meeting record has not been
+    parsed has no vote event, so it keeps its own `votes`.
+    """
+    draft_of = {d["resolution"]: d["draft"] for d in drafts if d["resolution"]}
+    event_of = {e["undl_id"]: e["_id"] for e in events if e["undl_id"]}
+    at = now()
+    out = []
+    for v in cat_votes:
+        if not v["resolution"]:
+            continue  # a failed draft: only a vote event
+        title = v["description"]
+        doc = {
+            "_id": v["_id"],
+            "source_dataset": "SC",
+            "resolution": v["resolution"],
+            "title": title,
+            "title_md5": hashlib.md5(title.encode("utf-8")).hexdigest() if title else None,
+            "date": to_date(v["date"]),
+            "session": None,
+            "session_label": None,
+            "modality": "Without a vote"
+            if (v["modality"] or "").lower().startswith("without")
+            else "Vote, recorded",
+            "meeting": v["meeting"],
+            "draft": draft_of.get(v["resolution"], v["draft"]),
+            "committee_report": None,
+            "amended_draft": None,
+            "related_documents": None,
+            "agenda_title": v["agenda"],
+            "subjects": None,
+            "subject_strings": None,
+            "vote_note": v["vote_note"],
+            **{
+                k: v[k]
+                for k in (
+                    "total_yes",
+                    "total_no",
+                    "total_abstentions",
+                    "total_non_voting",
+                    "total_ms",
+                )
+            },  # fmt: skip
+            "vote_event_id": event_of.get(v["_id"]),
+            "issues": []
+            if v["_id"] in event_of
+            else [{"code": "no_vote_event", "detail": v["meeting"]}],  # fmt: skip
+            "source_updated_at": v["updated"],
+            "inserted_at": at,
+        }
+        if doc["vote_event_id"] is None:
+            doc["votes"] = {x["ms_code"]: x["ms_vote"] for x in v["votes"]}
+        out.append(doc)
+    return sorted(out, key=lambda d: natural_key(d["resolution"]))
 
 
 def speech_index_diff(record: dict, speeches: list[dict]) -> tuple[set[str], set[str]]:
@@ -192,20 +303,25 @@ def speech_index_diff(record: dict, speeches: list[dict]) -> tuple[set[str], set
 
 
 def count_meeting(
-    meeting: dict, record: dict, drafts: list[dict], votes: list[dict], speeches: list[dict], codes
+    meeting: dict,
+    record: dict,
+    drafts: list[dict],
+    votes: list[dict],
+    speeches: list[dict],
+    names: CountryTable,
 ) -> tuple[list[dict], list[dict], dict]:
     """Builds the vote events of one meeting.
 
     Args:
-        meeting: The meeting row from meetings.jsonl.
+        meeting: The meeting document.
         record: The result of record.read_record() for the meeting.
         drafts: Catalogue drafts and amendments linked to the meeting.
         votes: Catalogue voting records linked to the meeting.
         speeches: Speech-index entries of the meeting.
-        codes: Country name to ISO3 (countries.CountryCodes).
+        names: The reviewed country names (countries.CountryTable).
 
     Returns:
-        The vote_events rows, the event_votes rows and a QA summary of the meeting.
+        The vote_events documents, their counts for the report and a QA summary of the meeting.
     """
     by_draft = {d["draft"]: d for d in drafts}
     # The voting data has its own draft link (993), which is sometimes wrong (resolution 2783 points
@@ -213,19 +329,19 @@ def count_meeting(
     draft_of = {d["resolution"]: d["draft"] for d in drafts if d["resolution"]}
     by_vote = {draft_of.get(v["resolution"], v["draft"]): v for v in votes}
 
-    events, vote_rows = [], []
+    events, stats = [], []
     for seq, ev in enumerate(record["events"], 1):
-        row, rows = merge_event(
-            {**ev, "seq": seq}, meeting, record["members"], by_draft, by_vote, codes
+        doc, st = merge_event(
+            {**ev, "seq": seq}, meeting, record["members"], by_draft, by_vote, names
         )
-        events.append(row)
-        vote_rows += rows
+        events.append(doc)
+        stats.append(st)
     found = {e["draft"] for e in events}
     not_in_record, not_in_index = speech_index_diff(record, speeches)
     qa = {
-        "symbol": meeting["symbol"],
-        "year": meeting["year"],
-        "record_type": meeting.get("record_type", "verbatim"),
+        "symbol": meeting["_id"],
+        "year": council_year(meeting["date"]),
+        "meeting_type": meeting.get("meeting_type"),
         "n_events": len(record["events"]),
         "n_unattached": len(record["unattached"]),
         "catalogue_only_drafts": sorted(set(by_draft) - found, key=natural_key),
@@ -235,33 +351,51 @@ def count_meeting(
         "n_indexed": len(speeches),
         "near_misses": record["near_misses"],
     }
-    return events, vote_rows, qa
+    return events, stats, qa
+
+
+def report_row(doc: dict, stats: dict) -> dict:
+    """Returns the flat row that report() reads: the document plus its counts."""
+    flags = [f"{i['code']} {i['detail']}" if i["detail"] else i["code"] for i in doc["issues"]]
+    return {**doc, **stats, "event_id": doc["_id"], "parse_flags": flags}
 
 
 def main() -> None:
-    """Writes vote_events.jsonl, event_votes.jsonl and count_report.md."""
-    meetings = {m["symbol"]: m for m in read_jsonl(MEETINGS)}
-    cat_votes = read_jsonl(CATALOG_VOTES)
-    drafts_at = by(read_jsonl(CATALOG_DRAFTS), lambda d: d["meetings"])
+    """Writes vote_events, the SC resolutions and count_report.md."""
+    meetings = {
+        m["_id"]: {"symbol": m["_id"], "year": council_year(m["date"]),
+                   "status": m["sources"]["ods"]["status"],
+                   "provisional": m["sources"]["ods"].get("provisional"),
+                   "meeting_type": m["meeting_type"]}
+        for m in db()[MEETINGS].find()
+    }  # fmt: skip
+    cat_votes = list(db()[CATALOG_VOTES].find())
+    cat_drafts = list(db()[CATALOG_DRAFTS].find())
+    drafts_at = by(cat_drafts, lambda d: d["meetings"])
     votes_at = by(cat_votes, lambda v: [v["meeting"]])
-    speeches_at = by(read_jsonl(CATALOG_SPEECHES), lambda s: [s["meeting"]])
-    codes = CountryCodes(cat_votes)
+    speeches_at = by(db()[CATALOG_SPEECHES].find(), lambda s: [s["meeting"]])
+    names = CountryTable()
 
-    events, votes, per_meeting = [], [], []
+    events, rows, per_meeting = [], [], []
     for meeting, record in load_records():
-        sym = meeting["symbol"]
-        ev_rows, vote_rows, qa = count_meeting(
-            meeting, record, drafts_at[sym], votes_at[sym], speeches_at[sym], codes
+        sym = meeting["_id"]
+        docs, stats, qa = count_meeting(
+            meeting, record, drafts_at[sym], votes_at[sym], speeches_at[sym], names
         )
-        events += ev_rows
-        votes += vote_rows
+        events += docs
+        rows += [report_row(d, st) for d, st in zip(docs, stats)]
         per_meeting.append(qa)
 
-    write_jsonl(VOTE_EVENTS, events)
-    write_jsonl(EVENT_VOTES, votes)
-    COUNT_REPORT.write_text(report(meetings, per_meeting, events, codes.unmapped), encoding="utf-8")
-    print(f"{len(events)} vote events, {len(votes)} country votes from {len(per_meeting)} records")
-    print(f"-> {VOTE_EVENTS}\n-> {EVENT_VOTES}\n-> {COUNT_REPORT}")
+    resolutions = resolution_docs(cat_votes, cat_drafts, events)
+    sc = {"source_dataset": "SC"}
+    save(VOTE_EVENTS, events, keep=("inserted_at",), scope=sc)
+    save(RESOLUTIONS, resolutions, keep=("inserted_at",), scope=sc)
+    COUNT_REPORT.write_text(report(meetings, per_meeting, rows), encoding="utf-8")
+    n_votes = sum(len(e["votes"]) for e in events)
+    print(f"{len(events)} vote events, {n_votes} country votes from {len(per_meeting)} records; "
+          f"{len(resolutions)} resolutions "
+          f"({sum('votes' in r for r in resolutions)} without a vote event)")  # fmt: skip
+    print(f"-> {COUNT_REPORT}")
 
 
 def table(header: list[str], rows: list[list]) -> list[str]:
@@ -299,7 +433,7 @@ def bullet_list(per_meeting: list[dict], key: str) -> str:
     return "".join(f"\n  - {p['symbol']}: {', '.join(p[key])}" for p in per_meeting if p[key])
 
 
-def report(meetings: dict, per_meeting: list[dict], ev: list[dict], unmapped: set[str]) -> str:
+def report(meetings: dict, per_meeting: list[dict], ev: list[dict]) -> str:
     """Returns the Markdown text of count_report.md."""
     years = sorted({m["year"] for m in meetings.values()})
     drafts = [e for e in ev if e["event_type"] == "draft"]
@@ -311,8 +445,9 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict], unmapped: se
 
     out = ["# SC vote events: count report (Execution step 1)", ""]
     out.append(
-        f"Generated {date.today().isoformat()} by `notebooks/Simon/sc/ingest/count.py`. Counts cover "
-        "**only the records fetched so far** (first table), not yet the whole of years 80–81. "
+        f"Generated {date.today().isoformat()} by `notebooks/Simon/sc/ingest/count.py`. "
+        "Counts cover **only the records fetched so far** (first table), not yet the whole of "
+        "years 80–81. "
         "Where each number comes from: `SOURCES.md`."
     )
 
@@ -324,7 +459,7 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict], unmapped: se
         "Downloaded": count(lambda r: r.get("status") == "downloaded"),
         "Missing/error": count(lambda r: r.get("status") in ("missing", "error")),
         "Provisional": count(lambda r: r.get("provisional")),
-        "Communiqué": count(lambda r: r.get("record_type") == "communiqué"),
+        "Communiqué": count(lambda r: r.get("meeting_type") == "private"),
         "With ≥1 vote": count(lambda r: r.get("n_events")),
     })  # fmt: skip
 
@@ -397,7 +532,7 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict], unmapped: se
         + bullet_list(per_meeting, "catalogue_only_votes"),
         "- Speech index vs speaker headings (Council members other than the President): "
         f"{sum(p['n_indexed'] > 0 for p in per_meeting)} records indexed "
-        f"({sum(p['n_indexed'] == 0 and p['record_type'] == 'verbatim' for p in per_meeting)} "
+        f"({sum(p['n_indexed'] == 0 and p['meeting_type'] == 'public' for p in per_meeting)} "
         "verbatim records not catalogued in the index yet), "
         f"{len(diff)} with differences.",
     ]
@@ -414,8 +549,6 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict], unmapped: se
         [[e["event_id"], e["event_type"], e["draft"], e["outcome"], "; ".join(e["parse_flags"])]
          for e in flagged],
     ) if flagged else ["None."]  # fmt: skip
-    if unmapped:
-        out += ["", f"Names with no ISO3 code (ms_code empty): {', '.join(sorted(unmapped))}"]
 
     near = [{**n, "symbol": p["symbol"]} for p in per_meeting for n in p["near_misses"]]
     out += ["", f"## Near misses of the fixed words ({len(near)})", ""]

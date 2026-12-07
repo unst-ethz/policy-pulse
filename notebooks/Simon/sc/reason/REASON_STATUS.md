@@ -31,10 +31,10 @@ the reasons for each choice are in `../../vote_rationale_decisions.md`; the labe
 
 | Item | State |
 |---|---|
-| Sentence table | `reason/sentences_v1.jsonl`, frozen: 9,842 sentences, 613 member statements on draft votes |
+| Sentence table | `sc_reason_sentences` version 1, frozen: 9,842 sentences, 613 member statements on draft votes |
 | Splits | train = 2025 before 1 Nov (272 statements, 4,465 sentences); dev = Nov–Dec 2025 (85, 1,312); test = 2026 (256, 4,065) |
-| Training labels (v0.3, Sonnet subagents) | `agent_2025_2025-70-v03-sonnet-r1.jsonl` (249 statements) + `agent_2025_2025-30-v03-sonnet-r1.jsonl` (108) = all of 2025: train 945 Reason, dev 304 Reason (about 21–24 %) |
-| Human labels | `human_check.jsonl` (check 1, 20 statements, v0.2), `human_check2.jsonl` (check 2, 10 statements, blind, v0.3) |
+| Training labels (v0.3, Sonnet subagents) | label sets `agent_2025_2025-70-v03-sonnet-r1` (249 statements) + `agent_2025_2025-30-v03-sonnet-r1` (108) = all of 2025: train 945 Reason, dev 304 Reason (about 21–24 %) |
+| Human labels | label sets `human_check` (check 1, 20 statements, v0.2), `human_check2` (check 2, 10 statements, blind, v0.3) |
 | Test labels | **open:** Label Studio `test_tasks.json`, 50 statements of 2026, 842 sentences, S/PV.10119 first; Simon only, blind |
 | Guideline | **v0.3 is used** for all training labels. v0.4 (Simon's check 2 decisions) was tried on check 2 and gave no gain; the file `REASON_GUIDELINE.md` and `GUIDELINE` in `labelstudio.py` now say 0.4. **Decide v0.3 or v0.4 before the next Sonnet run.** |
 
@@ -51,7 +51,7 @@ The teacher finds Simon's reasons but marks about 40 % more sentences: in long s
 statements Simon marks the 2–3 main sentences, the guideline says "label every sentence that gives a
 reason". Opus is not better than Sonnet. Check 2 is now tuning data, not a clean test.
 
-Where they disagree (sentence ids in `labels/human_check2.jsonl`):
+Where they disagree (sentence ids in the label set `human_check2`):
 - The models also mark the sentences next to a reason that restate or judge it
   (S/PV.10006#s17:9–10).
 - The models mark a description of the situation before the reason (S/PV.9860#s4:7–8) and pride or
@@ -98,7 +98,7 @@ epoch on all of 2025.
 | `A-e20-s1..3` | 70 % (190 train) | 0.59 ± 0.06 | 0.46 | 0.75 | 0.40 | 16–20 | all 85 dev statements |
 | **`A25-e20-s1..3`** | **all of 2025 (272 train)** | **0.68 ± 0.04** | **0.53** | **0.83** | **0.44** | 10–12 | all 85 dev statements; current; s3 in the prototype |
 
-All scores are against the Sonnet labels (dev is teacher-labelled). Each run: `reason/runs/<run>/`
+All scores are against the Sonnet labels (dev is teacher-labelled). Each run: a document in `sc_reason_runs`
 (config with label and sentence-table SHA-256, metrics per epoch, dev predictions without text);
 `reason/models/<run>/`, 710 MB each, 6.4 GB in total (the `A-s*` and `A-e20-s*` models can be
 deleted).
@@ -163,7 +163,7 @@ Run from `notebooks/Simon`. A plain `uv sync` removes the dependency groups agai
 
 ```bash
 uv sync --group reason --group notebooks                          # once
-uv run python -m sc.reason.sentences                              # check that the frozen table still matches
+uv run python -m sc.reason.sentences                              # check the frozen table
 uv run python -m sc.reason.labelstudio convert <export>.json --set check   # Simon's labels
 uv run python -m sc.reason.label_agents prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
 # main session: one Sonnet subagent per prompt file, as a Workflow
@@ -171,8 +171,8 @@ uv run python -m sc.reason.label_agents collect --run 2025-70-v03-sonnet-r1 --an
 uv run --group reason python -m sc.reason.train zeroshot          # NLI baseline on dev
 uv run --group reason python -m sc.reason.train train --name A25-e20 --epochs 20 --seeds 1 2 3  # default labels: both v0.3 files
 uv run --group reason python -m sc.reason.train report --prefix A25
-uv run --group reason python -m sc.reason.train predict --run A25-e20-s3 --split dev            # the prototype reads this
+uv run --group reason python -m sc.reason.train predict --run A25-e20-s3 --split dev   # scores into the statements (the prototype reads them)
 ```
 
 For the other 30 % of 2025, run `prompts` and `collect` again with `--exclude` and the file of the first
-run (`agent_2025_2025-70-v03-sonnet-r1.jsonl`).
+run (label set `agent_2025_2025-70-v03-sonnet-r1`).

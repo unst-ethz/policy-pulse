@@ -2,7 +2,7 @@
 
 **Version 0.4 (24 Nov 2026).** Write the version into every label file. A change to a rule
 makes a new version (see the change log at the end). Plan: `../../vote_rationale_decisions.md`, choices 7
-and 8, Reason model step 1. Sentences: `reason/sentences_v1.jsonl` (`sentences.py`). Tasks and
+and 8, Reason model step 1. Sentences: the frozen table, version 1 (`sentences.py`, `sc_reason_sentences`). Tasks and
 converter: `labelstudio.py`.
 
 All examples are from the **train** split (2025, before 1 November). Do not add examples from 2026:
@@ -219,7 +219,7 @@ first check. Only the decided sentences are in the table.
 5. Export: Export → JSON. Save the file in `data/sc_meeting_records/reason/labelstudio/exports/`.
    Then, from `notebooks/Simon`:
    `uv run python -m sc.reason.labelstudio convert ../../data/sc_meeting_records/reason/labelstudio/exports/<file>.json --set check`
-   (or `--set test`). It writes `reason/labels/human_<set>.jsonl` and lists statements that look
+   (or `--set test`). It writes the label set `human_<set>` (`sc_reason_labels`) and lists statements that look
    skipped or have two Key reasons.
 
 ## Appendix A. Detailed rules of v0.1 (not in use)

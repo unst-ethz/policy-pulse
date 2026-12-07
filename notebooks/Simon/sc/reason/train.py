@@ -12,13 +12,15 @@ with BCE. The base model is DeBERTa-v3-base (NLI), pinned to one commit. The bes
 average precision on dev. Details: vote_rationale_decisions.md.
 
 Dev labels are the teacher's (Sonnet pre-labels), so dev measures agreement with the teacher, not
-truth. `predict --split test` writes ids and scores only, never text.
+truth. `predict` writes scores only, never text: `sentences[k].reason_score` and
+`derived.reason_run` of the statements (the page shows them). Scores of another run, and older
+scores of the same split, are removed first.
 
-Outputs (data/, gitignored):
-    reason/runs/<run>/config.json            args, model + commit, label file SHA-256, versions
-    reason/runs/<run>/metrics.jsonl          one row per epoch (dev)
-    reason/runs/<run>/dev_predictions.jsonl  best epoch, one row per dev sentence (no text)
-    reason/models/<run>/                     encoder/ (safetensors + tokenizer), head.pt
+Outputs:
+    sc_reason_runs, `_id` = run: `config` (args, model + commit, label-set and table SHA-256,
+        versions), `metrics` (one row per epoch, dev), `dev_predictions` (best epoch, no text)
+    statements: the scores of `predict`
+    DATA_DIR/reason/models/<run>/            encoder/ (safetensors + tokenizer), head.pt (files)
 """
 
 from __future__ import annotations
@@ -27,15 +29,15 @@ import argparse
 import json
 import math
 import random
+import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
-from pathlib import Path
 
 import numpy as np
 import torch
 import transformers
+from pymongo import UpdateOne
 from sklearn.metrics import (
     average_precision_score,
     cohen_kappa_score,
@@ -45,22 +47,23 @@ from sklearn.metrics import (
 from torch import nn
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
-from sc.common import read_jsonl, sha256_file, write_jsonl
+from sc.common import now, rows_sha256
+from sc.db import REASON_RUNS, REASON_VERSIONS, STATEMENTS, clear, db
 from sc.reason.data import (
     DEFAULT_LABELS,
     Statement,
     Window,
     load_labelled,
     load_unlabelled,
-    sentences_table_sha,
     windows,
 )
-from sc.reason.sentences import REASON_DIR
+from sc.reason.labelstudio import load_labels
+from sc.reason.sentences import REASON_DIR, VERSION
 
 BASE_MODEL = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-docnli-ling-2c"
 BASE_REVISION = "eff31bcd5e3d26a4246264878a14e937cc5d7fc0"
-RUNS_DIR = REASON_DIR / "runs"
 MODELS_DIR = REASON_DIR / "models"
+THRESHOLD = 0.5  # the page's cut-off; not a calibrated threshold yet
 HYPOTHESIS = "The speaker gives a reason for how their country voted."
 
 transformers.logging.set_verbosity_error()
@@ -165,13 +168,24 @@ def metrics(statements: list[Statement], probs: dict[str, np.ndarray]) -> dict:
 # -------------------------------------------------------------------------------------- helpers
 
 
-def now() -> str:
-    """Returns the current UTC time as an ISO string."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def inputs(args) -> dict:
+    """Returns the label sets and the sentence table a run uses, with their SHA-256."""
+    return {
+        "labels": args.labels,
+        "labels_sha256": [rows_sha256(load_labels(name)) for name in args.labels],
+        "sentences_version": VERSION,
+        "sentences_sha256": db()[REASON_VERSIONS].find_one({"_id": VERSION})["sha256"],
+    }
+
+
+def save_run(run: str, **fields) -> None:
+    """Sets fields of a run's document (`config`, `metrics`, `dev_predictions`)."""
+    db()[REASON_RUNS].update_one({"_id": run}, {"$set": fields}, upsert=True)
 
 
 def git_state() -> dict:
     """Returns the git commit and whether the tree is dirty."""
+
     def run(*cmd):
         r = subprocess.run(["git", *cmd], capture_output=True, text=True, cwd=REASON_DIR.parent)
         return r.stdout.strip()
@@ -205,7 +219,7 @@ def get_device(name: str):
 
 def data(args) -> tuple[list[Statement], list[Statement]]:
     """Loads the train and dev statements (first `--limit` of each, if set)."""
-    sets = load_labelled([Path(f) for f in args.labels])
+    sets = load_labelled(args.labels)
     train, dev = sets["train"], sets["dev"]
     if args.limit:
         train, dev = train[: args.limit], dev[: args.limit]
@@ -263,8 +277,6 @@ def cmd_zeroshot(args) -> None:
     }
     m = metrics(dev, probs)
     run = args.name
-    run_dir = RUNS_DIR / run
-    run_dir.mkdir(parents=True, exist_ok=True)
     config = {
         "run": run,
         "kind": "zeroshot",
@@ -273,15 +285,16 @@ def cmd_zeroshot(args) -> None:
         "base_revision": BASE_REVISION,
         "hypothesis": args.hypothesis,
         "premise": "header + ' ' + sentence",
-        "labels": [Path(f).name for f in args.labels],
-        "labels_sha256": [sha256_file(Path(f)) for f in args.labels],
-        "sentences_sha256": sentences_table_sha(),
+        **inputs(args),
         "git": git_state(),
         "versions": versions(device),
     }
-    (run_dir / "config.json").write_text(json.dumps(config, indent=1))
-    write_jsonl(run_dir / "metrics.jsonl", [{"epoch": None, "split": "dev", **m}])
-    write_jsonl(run_dir / "dev_predictions.jsonl", prediction_rows(dev, probs, None, run))
+    db()[REASON_RUNS].replace_one(
+        {"_id": run},
+        {"config": config, "metrics": [{"epoch": None, "split": "dev", **m}],
+         "dev_predictions": list(prediction_rows(dev, probs, None, run))},
+        upsert=True,
+    )  # fmt: skip
     print(json.dumps(m, indent=1))
 
 
@@ -316,10 +329,8 @@ def prediction_rows(statements: list[Statement], probs: dict, scored: dict | Non
 def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> dict:
     """Trains one seed, writes the run files and returns the metrics of the best dev epoch."""
     run = f"{args.name}-s{seed}"
-    run_dir = RUNS_DIR / run
-    if (run_dir / "metrics.jsonl").exists() and not args.force:
-        sys.exit(f"{run_dir} exists (--force overwrites)")
-    run_dir.mkdir(parents=True, exist_ok=True)
+    if db()[REASON_RUNS].find_one({"_id": run}) and not args.force:
+        sys.exit(f"run {run} exists (--force overwrites)")
     device = get_device(args.device)
     set_seed(seed)
     tok = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION)
@@ -360,9 +371,9 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
     warm = int(args.warmup * total)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt,
-        lambda s: (s + 1) / max(warm, 1)
-        if s < warm
-        else max(0.0, (total - s) / max(total - warm, 1)),
+        lambda s: (
+            (s + 1) / max(warm, 1) if s < warm else max(0.0, (total - s) / max(total - warm, 1))
+        ),
     )
 
     config = {
@@ -374,9 +385,7 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
         "base_model": BASE_MODEL,
         "base_revision": BASE_REVISION,
         "input": "[CLS] <Before|After> the vote. [SEP] s0 [SEP] s1 [SEP] ...; head on each [SEP]",
-        "labels": [Path(f).name for f in args.labels],
-        "labels_sha256": [sha256_file(Path(f)) for f in args.labels],
-        "sentences_sha256": sentences_table_sha(),
+        **inputs(args),
         "n_train": {
             "statements": len(train),
             "sentences": n_pos + n_neg,
@@ -394,7 +403,7 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
         "git": git_state(),
         "versions": versions(device),
     }
-    (run_dir / "config.json").write_text(json.dumps(config, indent=1))
+    db()[REASON_RUNS].replace_one({"_id": run}, {"config": config, "metrics": []}, upsert=True)
     print(
         f"{run}: {len(train_w)} train windows, {len(dev_w)} dev windows, "
         f"pos_weight {pos_weight:.2f}, {total} steps on {config['versions']['device']}"
@@ -436,7 +445,7 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
             "seconds": round(time.time() - t0, 1),
         }
         history.append(m)
-        write_jsonl(run_dir / "metrics.jsonl", history)
+        save_run(run, metrics=history)
         flag = ""
         if m["ap"] > best:
             best, best_probs, best_scored, flag = m["ap"], probs, scored, " *"
@@ -452,11 +461,10 @@ def train_one(args, seed: int, train: list[Statement], dev: list[Statement]) -> 
         )
 
     best_epoch = max(history, key=lambda r: r["ap"])["epoch"]
-    write_jsonl(
-        run_dir / "dev_predictions.jsonl", prediction_rows(dev, best_probs, best_scored, run)
-    )
     config |= {"finished": now(), "best_epoch": best_epoch}
-    (run_dir / "config.json").write_text(json.dumps(config, indent=1))
+    save_run(
+        run, config=config, dev_predictions=list(prediction_rows(dev, best_probs, best_scored, run))
+    )
     if args.save and best_state is not None:
         model.load_state_dict(best_state)
         out = MODELS_DIR / run
@@ -505,16 +513,42 @@ def load_model(run: str, device):
 
 
 def cmd_predict(args) -> None:
-    """Scores every sentence of a split. Rows hold IDs and scores only, never text."""
+    """Scores every sentence of a split and writes the scores into the statements."""
     device = get_device(args.device)
     model, tok, info = load_model(args.run, device)
     statements = load_unlabelled(args.split)
     wins = [w for s in statements for w in windows(s, tok, info["max_len"])]
     scored = score(model, wins, tok, device, args.bf16)
     probs = per_statement(statements, scored)
-    path = RUNS_DIR / args.run / f"predictions_{args.split}.jsonl"
-    n = write_jsonl(path, prediction_rows(statements, probs, scored, args.run))
-    print(f"{path}: {n} sentences in {len(statements)} statements")
+
+    stored = {
+        d["_id"]: d
+        for d in db()[STATEMENTS].find(
+            {"_id": {"$in": [s.statement_id for s in statements]}},
+            ["text_sha256", "splitter_version"],
+        )
+    }
+    at, ops, changed = now(), [], 0
+    for s in statements:
+        d = stored.get(s.statement_id)
+        if not d or d["text_sha256"] != s.text_sha256[0]:
+            changed += 1  # the statement's text changed since the frozen table: no score
+            continue
+        update = {f"sentences.{k}.reason_score": round(float(p), 6)
+                  for k, p in enumerate(probs[s.statement_id])}  # fmt: skip
+        update["derived.reason_run"] = {
+            "run": args.run, "split": args.split, "model": BASE_MODEL, "threshold": THRESHOLD,
+            "splitter_version": d["splitter_version"], "text_sha256": d["text_sha256"],
+            "scored_at": at,
+        }  # fmt: skip
+        ops.append(UpdateOne({"_id": s.statement_id}, {"$set": update}))
+    other = {"$or": [{"derived.reason_run.run": {"$ne": args.run}},
+                     {"derived.reason_run.split": args.split}]}  # fmt: skip
+    clear(["sentences.$[].reason_score", "derived.reason_run"], other)
+    if ops:
+        db()[STATEMENTS].bulk_write(ops, ordered=False)
+    print(f"run {args.run}, {args.split}: scores in {len(ops)} statements"
+          + (f"; {changed} skipped (text changed)" if changed else ""))  # fmt: skip
 
 
 # --------------------------------------------------------------------------------------- report
@@ -543,10 +577,10 @@ def print_table(best: dict[str, dict]) -> None:
 def cmd_report(args) -> None:
     """Prints the best epoch of each run and the mean and SD over seeds."""
     best = {}
-    for d in sorted(RUNS_DIR.glob(f"{args.prefix}*")):
-        hist = read_jsonl(d / "metrics.jsonl")
-        if hist:
-            best[d.name] = max(hist, key=lambda r: r["ap"])
+    runs = db()[REASON_RUNS].find({"_id": {"$regex": f"^{re.escape(args.prefix)}"}}, ["metrics"])
+    for d in sorted(runs, key=lambda d: d["_id"]):
+        if d["metrics"]:
+            best[d["_id"]] = max(d["metrics"], key=lambda r: r["ap"])
     print_table(best)
     groups: dict[str, list[dict]] = {}
     for run, m in best.items():
@@ -576,7 +610,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common_args(p):
-        p.add_argument("--labels", nargs="+", default=[str(f) for f in DEFAULT_LABELS])
+        p.add_argument("--labels", nargs="+", default=DEFAULT_LABELS, help="label sets")
         p.add_argument("--device", default="auto")
         p.add_argument("--no-bf16", dest="bf16", action="store_false")
         p.add_argument("--limit", type=int, default=0, help="first N statements of train and dev")
@@ -605,7 +639,7 @@ def main() -> None:
     t.add_argument("--force", action="store_true")
     t.set_defaults(func=cmd_train)
 
-    p = sub.add_parser("predict", help="scores for a split from a saved model (no text written)")
+    p = sub.add_parser("predict", help="scores of a split into the statements (no text written)")
     p.add_argument("--run", required=True)
     p.add_argument("--split", required=True, choices=["train", "dev", "test"])
     p.add_argument("--device", default="auto")

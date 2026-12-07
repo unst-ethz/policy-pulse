@@ -18,10 +18,14 @@ the sample, because Simon's labels for them allow a comparison.
 
     python -m sc.reason.label_agents prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
 
-`--exclude <label file>` leaves out the statements that file already labels:
+`--exclude <label set>` leaves out the statements that label set already labels:
 
     python -m sc.reason.label_agents prompts --set 2025 --run 2025-30-v03-sonnet-r1
-        --exclude agent_2025_2025-70-v03-sonnet-r1.jsonl
+        --exclude agent_2025_2025-70-v03-sonnet-r1
+
+The prompt files and the subagents' answer files (DATA_DIR/reason/agent_runs/<run>/) are the
+interface to the subagents, so they stay files. The labels go to the label set
+`agent_<set>_<run>`.
 """
 
 from __future__ import annotations
@@ -35,19 +39,19 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sc.common import read_jsonl, write_jsonl
+from sc.common import rows_sha256
 from sc.reason.labelstudio import (
     GUIDELINE,
     GUIDELINE_FILE,
-    LABELS_DIR,
     LS_DIR,
     SEED,
-    SENTENCES_VERSION,
-    load_statements,
+    load_labels,
+    save_labels,
     task,
 )
+from sc.reason.sentences import REASON_DIR, VERSION, load_statements, table_rows
 
-RUNS_DIR = LABELS_DIR / "agent_runs"
+RUNS_DIR = REASON_DIR / "agent_runs"
 
 INSTRUCTIONS = """\
 # Labelling task
@@ -154,9 +158,9 @@ def cmd_prompts(args) -> None:
         data = sample(data, args.frac)
     excluded = []
     for name in args.exclude:
-        path = LABELS_DIR / name
-        done = {r["statement_id"] for r in read_jsonl(path)}
-        excluded.append({"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        labels = load_labels(name)
+        done = {r["statement_id"] for r in labels}
+        excluded.append({"label_set": name, "sha256": rows_sha256(labels)})
         data = [d for d in data if d["statement_id"] not in done]
     for d in data:
         if d.get("guideline", GUIDELINE) != GUIDELINE:
@@ -182,7 +186,7 @@ def cmd_prompts(args) -> None:
         "run": args.run,
         "set": args.set,
         "guideline": GUIDELINE,
-        "sentences_version": SENTENCES_VERSION,
+        "sentences_version": VERSION,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "frac": args.frac,
         "seed": SEED + 3 if args.frac < 1 else None,
@@ -202,10 +206,7 @@ def cmd_collect(args) -> None:
     manifest = json.loads((run_dir / "manifest.json").read_text())
     by_id = {d["statement_id"]: d for d in statement_tasks(manifest["set"])}
     sha = {s: b["sha256"] for b in manifest["batches"] for s in b["statement_ids"]}
-    frozen = {
-        r["sentence_id"]: r
-        for r in read_jsonl(LS_DIR.parent / f"sentences_v{SENTENCES_VERSION}.jsonl")
-    }
+    frozen = {r["sentence_id"]: r for r in table_rows(manifest["sentences_version"])}
     rows, problems, missing = [], [], []
     for sid in sha:
         f = run_dir / "out" / f"{safe(sid)}.json"
@@ -259,10 +260,11 @@ def cmd_collect(args) -> None:
                     "ls_annotation_id": None,
                 }
             )
-    path = LABELS_DIR / f"agent_{manifest['set']}_{manifest['run']}.jsonl"
-    n = write_jsonl(path, rows)
+    label_set = f"agent_{manifest['set']}_{manifest['run']}"
+    n = save_labels(label_set, rows)
     n_st = len({r["statement_id"] for r in rows})
-    print(f"{path}: {n} sentences in {n_st} statements, {sum(r['label'] for r in rows)} Reason")
+    print(f"label set {label_set}: {n} sentences in {n_st} statements, "
+          f"{sum(r['label'] for r in rows)} Reason")  # fmt: skip
     if missing:
         print(f"  missing ({len(missing)}): {missing[:10]}")
     for p in problems:

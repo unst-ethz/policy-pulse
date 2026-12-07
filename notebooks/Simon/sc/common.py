@@ -1,4 +1,4 @@
-"""Paths, symbol helpers and JSON Lines I/O shared by the SC scripts."""
+"""Paths, symbol and id helpers shared by the SC scripts. The data itself is in MongoDB (db.py)."""
 
 from __future__ import annotations
 
@@ -6,33 +6,50 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 
-# Data lives under the gitignored <repo>/data folder; SC_DATA_DIR overrides it.
+# Files that stay files (PDFs, model weights, tool I/O, reports for people) live under the
+# gitignored <repo>/data folder; SC_DATA_DIR overrides it.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = Path(os.environ.get("SC_DATA_DIR", REPO_ROOT / "data" / "sc_meeting_records"))
 PDF_DIR = DATA_DIR / "pdf"
 OLD_PDF_DIR = PDF_DIR / "old"
-
-MEETINGS = DATA_DIR / "meetings.jsonl"
-MEETING_RECORDS = DATA_DIR / "meeting_records.jsonl"
-MEETING_PARAGRAPHS = DATA_DIR / "meeting_paragraphs.jsonl"
-VOTE_EVENTS = DATA_DIR / "vote_events.jsonl"
-EVENT_VOTES = DATA_DIR / "event_votes.jsonl"
 COUNT_REPORT = DATA_DIR / "count_report.md"
-STATEMENTS = DATA_DIR / "statements.jsonl"
-COUNTRY_NAMES = DATA_DIR / "country_names.csv"  # reviewed by hand
-STATEMENT_LINKS = DATA_DIR / "statement_links.jsonl"
 LINKS_REVIEW = DATA_DIR / "links_review.csv"
-STATEMENT_POSITIONS = DATA_DIR / "statement_positions.jsonl"
 POSITIONS_REVIEW = DATA_DIR / "positions_review.md"
 
-# UN library catalogue (MARC), cached by ingest/catalog.py so that count.py runs offline.
-CATALOG_RAW = DATA_DIR / "catalog" / "raw"  # one JSON file per full MARC record
-CATALOG_DRAFTS = DATA_DIR / "catalog_drafts.jsonl"
-CATALOG_VOTES = DATA_DIR / "catalog_votes.jsonl"
-CATALOG_SPEECHES = DATA_DIR / "catalog_speeches.jsonl"
+# Council year 80 = 2025. The SC has no session; the year comes from the date.
+FIRST_COUNCIL_YEAR = 1946
+PERMANENT_MEMBERS = frozenset({"CHN", "FRA", "GBR", "RUS", "USA"})  # Charter, Article 23
+
+
+def council_year(date: datetime) -> int:
+    """Returns the Council year of a date: 24 Feb 2025 gives 80."""
+    return date.year - FIRST_COUNCIL_YEAR + 1
+
+
+def to_date(iso: str) -> datetime:
+    """Returns midnight UTC of an ISO date ('2025-02-24'), or the time of an ISO time."""
+    dt = datetime.fromisoformat(iso)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def vote_event_id(meeting: str, seq: int) -> str:
+    """Returns the id of the seq-th vote of a meeting: 'S/PV.9866#v2'."""
+    return f"{meeting}#v{seq}"
+
+
+def statement_id(meeting: str, seq: int) -> str:
+    """Returns the id of the seq-th statement of a meeting: 'S/PV.9866#s7'."""
+    return f"{meeting}#s{seq}"
+
+
+def now() -> datetime:
+    """Returns the current UTC time, to the millisecond (the precision of a BSON date)."""
+    t = datetime.now(timezone.utc)
+    return t.replace(microsecond=t.microsecond // 1000 * 1000)
+
 
 def natural_key(symbol: str) -> list:
     """Returns a sort key: S/PV.9800 < S/PV.9800(Resumption1) < S/PV.10001."""
@@ -76,39 +93,9 @@ def docs_url(symbol: str) -> str:
     return f"https://docs.un.org/{symbol}"
 
 
-def read_jsonl(path: Path) -> list[dict]:
-    """Returns all rows of a JSON Lines file, or [] if the file does not exist."""
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
-def iter_jsonl(path: Path) -> Iterator[dict]:
-    """Yields the rows of a JSON Lines file one at a time."""
-    with path.open(encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                yield json.loads(line)
-
-
-def write_jsonl(path: Path, rows: Iterable[dict]) -> int:
-    """Writes rows atomically (temporary file, then rename) and returns the row count."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    n = 0
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        for row in rows:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            n += 1
-    tmp.replace(path)
-    return n
-
-
-def sha256_file(path: Path) -> str:
-    """Returns the hex SHA-256 of a file."""
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def rows_sha256(rows: list[dict]) -> str:
+    """Returns the SHA-256 of rows as canonical JSON: a fingerprint of the data a run used."""
+    payload = "\n".join(
+        json.dumps(r, sort_keys=True, ensure_ascii=False, default=str) for r in rows
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

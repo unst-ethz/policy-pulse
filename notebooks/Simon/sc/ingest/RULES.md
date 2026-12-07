@@ -15,7 +15,7 @@ Principles:
    announces. We do not compute it from the counts. The counts and the catalogue are checks only
    (section 3).
 2. **Phrases are matched without case** (`re.I`), unless this file says otherwise.
-3. **A rule that does not match leaves a flag**, not a guess (`parse_flags` in `vote_events.jsonl`,
+3. **A rule that does not match leaves an issue**, not a guess (`issues` in `vote_events`,
    list in `SOURCES.md`).
 
 ## 0. How the fixed words are matched (`paragraphs.clean`, `record.phrase`, `record.NEAR_MISS`)
@@ -135,7 +135,7 @@ be tested before the plain failure (3).
 
 Votes with no Council speaker and no heading between them form one **cluster** (e.g. five amendments
 and then the draft in S/PV.9866). Explanations before or after the cluster belong to all its votes
-(`link_scope = cluster`). Code: `attach_statements`.
+(link `scope = cluster`). Code: `attach_statements`.
 
 ## 4. Statements (`record.py` `statements`, `statements.py`)
 
@@ -144,7 +144,7 @@ and then the draft in S/PV.9866). Explanations before or after the cluster belon
 | President speaks for its own country | `in my (national) capacity as (the) representative of X` | the next paragraphs are a `national` statement of X | `record.NATIONAL` |
 | … as a minister or without naming the country | `statement in my (national) capacity` (e.g. "as Minister for Foreign Affairs of …"); not `… as Chair of the … Committee` | a `national` statement of the President's country (cover page) | `record.NATIONAL_OPEN` |
 | President resumes | `resume my function(s) as (the) President` (singular in S/PV.10137, "the" in S/PV.9954) | the national statement ends; this line is a presiding remark | `record.RESUME` |
-| Group statement | `on behalf of <Name>` in the first 400 characters; not `my`, `our`, `its`, `their`, `the Government`, `the people`, `the President`, `the Secretary-General`; name not starting with `Government`, `Republic`, `Kingdom`, `State of`, `President`, `Prime Minister`, `Minister` | `collective = true`, `on_behalf = Name`; else the speech index's group bracket | `statements.ON_BEHALF`, `NOT_A_GROUP` |
+| Group statement | `on behalf of <Name>` in the first 400 characters; not `my`, `our`, `its`, `their`, `the Government`, `the people`, `the President`, `the Secretary-General`; name not starting with `Government`, `Republic`, `Kingdom`, `State of`, `President`, `Prime Minister`, `Minister`; not the speaker's own country; not after "statement delivered/made" (the speaker only aligns with it) | `speaker.on_behalf_of = Name` (information only; the statement counts for the speaking country; issue `group_tag`); else the speech index's group bracket | `statements.ON_BEHALF`, `NOT_A_GROUP`, `OTHERS_STATEMENT` |
 
 **Known fault of the group rule (not fixed):** the name must start with a capital letter. So "on
 behalf of **the three** African members" (A3) does not match, and about 25 A3 statements in years
@@ -167,11 +167,12 @@ A state machine walks the paragraphs: `none` → `before` → `voting` → `afte
 
 Only `speaker` and `national` statements are attached; the President's own remarks are not.
 
-## 6. Stated position (`positions.py`)
+## 6. Stated vote (`positions.py`)
 
-Per sentence of a member's own statement (sentences from `sentences.sentence_texts`: end at `.`,
+Per sentence of a member's own statement (`statements.sentences`, cut by `splitter.py`: end at `.`,
 `!`, `?` before a capital letter, not after `Mr.`/`Ms.`/`No.` and other abbreviations; speaker
-prefix removed; sentences broken by a page break joined):
+label not a sentence; sentences broken by a page break joined). Each cue becomes a stated vote on
+its sentence (`sentences[k].stated_votes`):
 
 1. **Subject** must be the delegation itself: `we`, `I`, `my/our delegation`, `my/our country`,
    `my/our Government`, or the country's own name (short forms: Russia, the United States / the US,
@@ -180,9 +181,9 @@ prefix removed; sentences broken by a page break joined):
    voting).
 2. **Verb phrase**, tested in this order (first match wins):
 
-   | Position | Fixed words (after the subject) |
+   | Vote | Fixed words (after the subject) |
    |---|---|
-   | `notY` (against or abstained, not clear which) | `did not / could not / cannot / was unable to / will not / would not …` + `vote in favour of / vote for / support` + the text |
+   | `not_Y` (against or abstained, not clear which) | `did not / could not / cannot / was unable to / will not / would not …` + `vote in favour of / vote for / support` + the text |
    | `A` | `abstain`, `abstained`, `abstains` |
    | `N` | `voted / will vote / decided to vote / have voted …` + `against`; `oppose(d)` + the text |
    | `Y` | `voted …` + `in favour / for / yes / in support`; `supported / will support` + the text |
@@ -199,16 +200,53 @@ prefix removed; sentences broken by a page break joined):
    the rest to the draft.
 6. **Ambiguous:** a sentence about one `amendment` without its symbol, in a cluster of several
    amendments ("the third amendment") → not compared (PECULIARITIES 4.11).
-7. **Combine** several cues: one position → that one; `notY` + `A` or `notY` + `N` → the specific
-   one; anything else → `conflicting`.
-8. **Compare** with the recorded vote: `Y`↔`Y`, `N`↔`N`, `A`↔`A`, `notY`↔`N` or `A` → `consistent`,
-   else `differs`.
+7. **Combine** several cues (for the review only; each cue is stored as its own stated vote): one
+   vote → that one; `not_Y` + `A` or `not_Y` + `N` → the specific one; anything else → `conflicting`.
+8. **Compare** with the recorded vote: `Y`↔`Y`, `N`↔`N`, `A`↔`A`, `not_Y`↔`N` or `A` → `consistent`,
+   else `differs`. Not stored: computed on read and in `positions_review.md`.
 
 ## 7. UI prototype (`app/pages/sc_statements_page.py`)
 
 | What | Rule |
 |---|---|
-| Placeholder for the reason | the position cue (section 6) if there is one, else the first sentence of the statement |
+| Placeholder for the reason | the sentence with the stated vote (section 6) if there is one, else the first sentence of the statement |
 | Speaker prefix removed | start of text up to `(Country)` + optional `(spoke in X)` + `:` |
 | First sentence | split at `.`, `!`, `?` + space + capital letter or quote; not after `Mr.`, `Mrs.`, `Ms.`, `Dr.`, `No.`, `St.` |
 | Outcome label | `adopted` → "Adopted", `failed` → "Not adopted", `vetoed` → "Vetoed" (section 3.2); the page banner explains the three in one line each (section 1) |
+
+## Robust parsing (how the rules stay few)
+
+The record's fixed words have small variants ("function" / "functions", "as the President"). We do
+not add one rule per variant:
+
+1. Clean the text once when the PDF is read (`paragraphs.clean`).
+2. Read the structure first and use few words: the country of a national statement comes from the
+   cover page, not from the words.
+3. A near-miss check in `count_report.md` lists the President's remarks that a loose search finds and
+   the rule missed.
+4. `phrase()` writes a wording with its variants in one line (section 0).
+
+Open ideas: group the President's paragraphs by their first words to find the templates in the data;
+list facts that must always be true (a roll call has 15 names); save the 10-record hand check as
+regression fixtures; use an LLM as a second reader for stated votes only. Still waiting for
+approval: speaker headings typeset in roman (3 of 13,309) and a speaker name that must contain a letter
+(1 false turn in S/PV.10201).
+
+## Known limits
+
+- **One sentence splitter** (`splitter.py`), used by `count.py`, `statements.py` (the stored
+  `sentences`) and the frozen table. Counts differ by scope: `count_report.md` counts sentences after
+  the vote only, the frozen table also has the ones before. A change to the splitter rules changes
+  all of them (bump `SPLITTER_VERSION`), and `reason/sentences.py` then stops until a new version is
+  written.
+
+- Links and positions are rule-based and not yet checked by hand (`links_review.csv`,
+  `positions_review.md`); the plan's exit criteria are those manual checks.
+- Stated votes: amendments named by ordinal or sponsor ("the third amendment") can't be told apart
+  within a cluster; such stated votes are marked `ambiguous` (PECULIARITIES 4.11).
+- A before-block without the President's announcement is taken to be the speakers since the last vote
+  or heading, and flagged `before_block_unannounced`.
+- After-vote blocks end at the President's next intervention that is not a national statement or a
+  "give the floor to the representative of …"; a debate continuing on the same item after the
+  explanations of vote may be partly counted. Check `speakers_after`.
+- Layout rules were checked on the 2025 and 2026 PDFs only.
