@@ -1,9 +1,9 @@
-"""Step 6: label statements with Claude Code subagents (no API key needed).
+"""Label statements with Claude Code subagents (no API key needed).
 
 Each subagent gets one prompt file and nothing else: the instructions, sections 1-4 of
-`REASON_GUIDELINE.md` and a batch of statements as Simon sees them in Label Studio. It writes one
-JSON file per statement. `collect` validates the files and writes label rows in the same format as
-`labelstudio.py convert`.
+`REASON_GUIDELINE.md` and a batch of statements as the human annotator sees them in Label
+Studio. It writes one JSON file per statement. `collect` validates the files and writes label rows
+in the same format as `labelstudio.py convert`.
 
     python -m sc.reason.label_agents prompts --set check2 --run check2-v03-r1  # writes prompts
     # main session: one subagent per prompt file ("Read <file> and follow it exactly")
@@ -14,7 +14,7 @@ Sets: `check`, `check2` (from the Label Studio task files), `train`, `dev` (all 
 split), `2025` (train + dev). Never `test`: 2026 text does not go to Claude.
 
 `--frac 0.7` labels a seeded random sample of each split. Check and check2 statements are always in
-the sample, because Simon's labels for them allow a comparison.
+the sample, because the human labels for them allow a comparison.
 
     python -m sc.reason.label_agents prompts --set 2025 --frac 0.7 --run 2025-70-v03-sonnet-r1
 

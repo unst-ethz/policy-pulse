@@ -69,14 +69,14 @@ Change the diagram when a step changes.
 
 ## What the catalogue has, and what it lacks
 
-Checked on years 80–81 (Nov 2026):
+Checked on years 80–81:
 
 | Catalogue record (field 089 $b) | Coverage | Missing |
 |---|---|---|
 | Meeting record `S/PV` (B03…) | every meeting | votes, speakers, order (only a one-line outcome note in 991 $e) |
-| Draft / amendment `S/YYYY/N` (B02) | every draft and amendment put to a vote: 84 | procedural motions (e.g. the S/PV.9866 motion to adjourn) are not documents |
-| Voting data (B23) | adopted resolutions, plus failed drafts as they are catalogued (e.g. S/2025/353, vetoed, as "Work in progress"): 72 | **amendments, procedural motions, most failed drafts** |
-| Speech index (B22) | one entry per speaker per meeting: 8,401 | text, order, before/after the vote; the President is indexed in some meetings only. The attached PDF is the whole meeting record, not the speech |
+| Draft / amendment `S/YYYY/N` (B02) | every draft and amendment put to a vote | procedural motions (e.g. the S/PV.9866 motion to adjourn) are not documents |
+| Voting data (B23) | adopted resolutions, plus failed drafts as they are catalogued (e.g. S/2025/353, vetoed, as "Work in progress") | **amendments, procedural motions, most failed drafts** |
+| Speech index (B22) | one entry per speaker per meeting | text, order, before/after the vote; the President is indexed in some meetings only. The attached PDF is the whole meeting record, not the speech |
 
 So the record remains the only source for statement text and stated votes, and for the roll calls of
 amendments, procedural motions and failed drafts.
@@ -140,7 +140,7 @@ Matching: a record event is matched to the catalogue by **draft symbol at that m
 | `event_type` | catalogue → record | `event_type` (draft/amendment) if the draft is catalogued, else the President's call to vote (`procedural`, `other`). Merge status |
 | `draft` | record | symbol in the President's call to vote (or the "before them document S/…" paragraph) |
 | `amended_draft`, `title`, `agenda_title` | catalogue | `catalog_drafts`: `amended_draft`, `description`, `agenda` |
-| `derived.sponsors`, `derived.sponsors_from` | catalogue | `catalog_drafts.sponsors` as Janic's Sponsor rows (`country_code` null until the GA sponsor matching runs); the draft's `updated` |
+| `derived.sponsors`, `derived.sponsors_from` | catalogue | `catalog_drafts.sponsors` as Sponsor rows of the data-layer plan (`country_code` null until the GA sponsor matching runs); the draft's `updated` |
 | `resolution` | catalogue → record | 993 link, else the record's "adopted as resolution N (YYYY)". Merge status |
 | `outcome` | record | President's result paragraph (adopted / failed / vetoed); compared with the catalogue's veto marker. Merge status |
 | `modality` | derived | `Vote, recorded` when there are country votes, else `Without a vote` (the GA job's values) |
@@ -188,7 +188,7 @@ votes stay in `vote_events`; only a resolution without a vote event (its record 
 its own `votes`. The totals are the vote event's (the record can win, see Merge status), else
 the catalogue's 996.
 
-## Steps 2–5 (countries.py, statements.py, links.py, positions.py)
+## Countries, statements, links, stated votes (countries.py, statements.py, links.py, positions.py)
 
 All from the record unless stated; the catalogue only helps with countries and group statements.
 
@@ -221,7 +221,7 @@ An issue is `{code, detail}`; the code is the first word below.
 | `veto_without_permanent_no` | a vetoed text without a permanent member's `N` |
 | `draft_not_in_catalogue` | a voted draft or amendment the catalogue doesn't know |
 | report: catalogue-only drafts / voting records | catalogue items linked to a fetched meeting that the record never votes on |
-| report: speech index vs speaker headings | Council members (not the President) who spoke per the record vs per the index. Found a real miss: "Mr. Bonnafont: (France)" in S/PV.10098 (stray colon). `sc.check` does this for all countries (see below) |
+| report: speech index vs speaker headings | Council members (not the President) who spoke per the record vs per the index. `sc.check` does this for all countries (see below) |
 | `before_block_unannounced` | before-vote speakers without the President's "statements before the voting" |
 | `positions_review.md` | stated vote vs recorded vote, every difference listed |
 

@@ -30,7 +30,7 @@ from sc.common import DATA_DIR, REPO_ROOT
 sys.path.insert(0, str(REPO_ROOT))
 from app.mongo import mongo_db as db  # noqa: E402
 
-# Documents: the collections of data_layer_idea.md, with validators from schema.py.
+# Documents: the collections of the team's data-layer plan, with validators from schema.py.
 MEETINGS = "meetings"
 VOTE_EVENTS = "vote_events"
 STATEMENTS = "statements"

@@ -1,6 +1,6 @@
 # SC field dictionary
 
-*7 Dec 2026. SC only, years 80 and 81. Section 1 (the four documents) and the merge status
+*SC only, years 80 and 81. Section 1 (the four documents) and the merge status
 in section 0 are generated from `schema.py` by `python -m sc.schema`; the rest is written by hand.*
 
 Where each field comes from (MARC tag or PDF step): `ingest/SOURCES.md`. Meaning of the `issues`
@@ -14,7 +14,7 @@ null. `field?`: the key can be missing. `ISO3`: three-letter country code. `Date
 
 All data is in MongoDB (`db.py`). **Documents** are the collections of the team's data-layer plan; MongoDB
 checks them with the validators from `schema.py`. **Pipeline data** (prefix `sc_`) is the SC jobs'
-own: caches of a source keep the source's names (rule T1).
+own: caches of a source keep the source's names.
 
 | Collection | One document is | Count | `_id` | Kind |
 |---|---|---|---|---|
@@ -97,7 +97,7 @@ A status `*_wins` or `unresolved` adds an issue `<field>_differ(s)` on the event
 
 <!-- generated (merge status): end -->
 
-**Computed on read, not stored** (rule T10): the Council year (from `date`; 80 = 2025), whether a
+**Computed on read, not stored:** the Council year (from `date`; 80 = 2025), whether a
 speaker is a Council member (`speaker.affiliation` in `meetings.members`), whether a statement is
 for a group (`speaker.on_behalf_of` not null), the recorded vote of a speaker
 (`vote_events.votes`), stated vs recorded vote, counts of statements around a vote (they are in
@@ -350,7 +350,7 @@ type StatementDerived = {
 }
 ```
 
-**`resolutions`**: SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
+**`resolutions`**: SC rows of the shared `resolutions` collection, from catalogue voting data (B23).
 
 ```tsx
 type Resolution = {
@@ -377,7 +377,7 @@ type Resolution = {
   total_abstentions: number | null
   total_non_voting: number | null
   total_ms: number | null          // The totals of the vote event if there is one (they can differ from the catalogue's 996 when the record wins, see `vote_events.merge`); else the catalogue's 996
-  votes?: Record<ISO3, Vote>       // Missing when a vote event holds the votes (D4)
+  votes?: Record<ISO3, Vote>       // Missing when a vote event holds the votes (votes are stored once)
   vote_event_id: string | null     // -> vote_events._id (new)
   issues: Issue[]                  // `no_vote_event`: the meeting record is not parsed (count.py) (new)
   source_updated_at: Date
@@ -448,7 +448,7 @@ The English PDF on documents.un.org (ODS). The PDF fields are missing until down
 | `status` | `"downloaded" \| "missing" \| "error"` | New. Result of the last download. |
 | `n_pages?` | `number` | New. |
 | `text_sha256?` | `string` | New. Hash of the PDF text. A new hash = a corrected record: replace its statements. |
-| `provisional?` | `boolean` | New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). The SC page shows it as a "Provisional record" tag: the text can still change. |
+| `provisional?` | `boolean` | New. Page 1 says "provisional". True for almost all records. The SC page shows it as a "Provisional record" tag: the text can still change. |
 | `downloaded_at?` | `Date` | New. |
 | `checked_at?` | `Date` | New. Last time the PDF was compared with ODS. |
 | `error?` | `string` | New. The HTTP error when status = error. |
@@ -533,7 +533,7 @@ How count.py chose the value of each field that both the catalogue and the recor
 
 #### `Position`
 
-A place in the meeting record (Janic: `{ page, paragraph }`).
+A place in the meeting record (data-layer plan: `{ page, paragraph }`).
 
 | Field | Type | Description |
 |---|---|---|
@@ -552,7 +552,7 @@ One list of the roll call, as printed.
 
 #### `Sponsor`
 
-Janic's Sponsor type. `country_code` stays null until the GA sponsor matching runs.
+The data-layer plan's Sponsor type. `country_code` stays null until the GA sponsor matching runs.
 
 | Field | Type | Description |
 |---|---|---|
@@ -598,7 +598,7 @@ One speaker turn, a run of the President's remarks, or the President's national 
 
 #### `Link`
 
-Janic's Link, plus the vote event.
+The data-layer plan's Link, plus the vote event.
 
 | Field | Type | Description |
 |---|---|---|
@@ -613,7 +613,7 @@ Janic's Link, plus the vote event.
 
 #### `ReasonRun`
 
-The reason-model run that wrote sentences[].reason_score. Same idea as Janic's KeywordRun.
+The reason-model run that wrote sentences[].reason_score. Like the plan's KeywordRun.
 
 | Field | Type | Description |
 |---|---|---|
@@ -680,7 +680,7 @@ The vote a Council member states in its statement (positions.py).
 
 #### `Resolution`
 
-SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
+SC rows of the shared `resolutions` collection, from catalogue voting data (B23).
 
 | Field | Type | Description |
 |---|---|---|
@@ -707,7 +707,7 @@ SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
 | `total_abstentions` | `number \| null` |  |
 | `total_non_voting` | `number \| null` |  |
 | `total_ms` | `number \| null` | The totals of the vote event if there is one (they can differ from the catalogue's 996 when the record wins, see `vote_events.merge`); else the catalogue's 996. |
-| `votes?` | `Record<ISO3, "Y" \| "N" \| "A" \| "X">` | Missing when a vote event holds the votes (D4). Present only when no record was parsed. |
+| `votes?` | `Record<ISO3, "Y" \| "N" \| "A" \| "X">` | Missing when a vote event holds the votes (votes are stored once). Present only when no record was parsed. |
 | `vote_event_id` | `string \| null` | New. -> vote_events._id |
 | `issues` | `Issue[]` | New. `no_vote_event`: the meeting record is not parsed (count.py). |
 | `source_updated_at` | `Date` |  |
@@ -739,7 +739,7 @@ type Paragraph = {
   para: number                 // paragraph number in the record, from 1
   page: number                 // page where the paragraph starts
   style: "regular" | "bold" | "italic"   // bold = heading, italic = narration
-  lead_bold: string | null     // the bold text the paragraph opens with (a speaker name). Null for 85%
+  lead_bold: string | null     // the bold text the paragraph opens with (a speaker name)
   kind: "front matter" | "text" | "vote label" | "vote list"
   is_footnote: boolean
   boxes: number[][]            // [page, x0, y0, x1, y1]. Two boxes when the paragraph crosses a page
@@ -749,7 +749,7 @@ type Paragraph = {
 
 ## 3. Catalogue (catalog.py): caches of the MARC API
 
-Names as in the Library's SC voting dataset and MARC (rule T1); `_id` is the record's `undl_id`.
+Names as in the Library's SC voting dataset and MARC; `_id` is the record's `undl_id`.
 `date` stays text as the source gives it; `updated` (the MARC record's `updated`) is a Date.
 Each row of the three `sc_catalog_*` caches also has `council_year` (80 = 2025): the year of the
 search that found it. A run of `catalog.py` for some years replaces only the rows of those years.
@@ -761,13 +761,13 @@ type CatalogDraft = {
   _id: string                  // undl_id
   draft: string                // "S/2025/112" (191$a)
   date: string                 // 269$a
-  event_type: "draft" | "amendment"   // 245$a. 80 / 5
+  event_type: "draft" | "amendment"   // 245$a
   amended_draft: string | null // for an amendment: the draft it changes
   description: string | null   // 239$a: "Draft resolution [on …]". Null for amendments
-  sponsors: string[]           // 710$a, country names as the library writes them. Empty for 3
+  sponsors: string[]           // 710$a, country names as the library writes them
   meetings: string[]           // 993$a: linked "S/PV.…" symbols
-  resolution: string | null    // 993$a: "S/RES/2774(2025)". Null if not adopted (14 rows)
-  vetoed: boolean              // 089$a = "Veto". True for 8
+  resolution: string | null    // 993$a: "S/RES/2774(2025)". Null if not adopted
+  vetoed: boolean              // 089$a = "Veto"
   outcome_note: string | null  // 515$a: text for failed drafts and amendments
   agenda: string | null        // 991$c
   updated: Date | null
@@ -806,7 +806,7 @@ type CatalogSpeech = {
   date: string
   speaker: string              // "Abdelkhalek, Osama Mahmoud"
   affiliation: string          // "Egypt"
-  on_behalf: string | null     // "Group of Arab States". Set for 213 of 8,653
+  on_behalf: string | null     // "Group of Arab States". Usually null
   agendas: string[]            // "S/80 [50] PALESTINE QUESTION": the meeting's agenda items
 }
 ```
@@ -825,7 +825,7 @@ plus `_id` (the `undl_id`, as text), `created`, `updated`. `catalog.py` reads on
 |---|---|
 | `_id` | name as printed in a record (heading, national statement, cover page, roll call) |
 | `iso_code` | ISO3 code (as in `member_states`). Null for organisations and unknown names |
-| `kind` | Janic's sponsor types: `state`, `observer` (observer States and organisations such as the EU), `un_body`, `group`, `unknown` |
+| `kind` | the data-layer plan's sponsor types: `state`, `observer` (observer States and organisations such as the EU), `un_body`, `group`, `unknown` |
 | `method` | how the code was found: `reviewed`, `manual`, `member_states`, `catalogue`, `unmapped` |
 | `reviewed` | `true` when a person checked the row (kept on every re-run) |
 | `n_uses` | number of uses |
@@ -858,7 +858,7 @@ type Sentence = {
   meeting: string
   date: string                 // "2025-11-17"
   year: number
-  split: "train" | "dev" | "test"   // dev from 2025-11-01, test = year 81. 4,465 / 1,312 / 4,065
+  split: "train" | "dev" | "test"   // dev from 2025-11-01, test = year 81
   role: string
   affiliation: string          // as printed
   ms_code: ISO3
@@ -894,9 +894,9 @@ the statements (`sentences[].reason_score`, `derived.reason_run`).
 
 ## 6. Things to know
 
-- **A missing PDF gives a short meeting.** The 5 meetings without a PDF have `meeting_type: null`,
+- **A missing PDF gives a short meeting.** A meeting without a PDF has `meeting_type: null`,
   no `members`, no PDF fields under `sources.ods`, `agenda_items: []` and `n_statements: 0`.
-- **`provisional` does not separate good from bad records.** It is true for 513 of 516 meetings.
+- **`provisional` does not separate good from bad records.** It is true for almost all records.
   Use `text_sha256` to see a correction. The SC page shows it as a "Provisional record" tag (the
   text can still change); it is not a sign of bad data.
 - **`sc_catalog_votes.draft` can name another draft** than the one voted. Join by `_id` or
@@ -905,8 +905,8 @@ the statements (`sentences[].reason_score`, `derived.reason_run`).
 - **The statement text is stored once, as `sentences`.** Join the sentences with a space to show
   the text; `para` tells where a paragraph starts. A new `text_sha256` or `splitter_version` replaces
   the statement, which clears `stated_votes`, `reason_score` and `derived`.
-- **A resolution without a vote event keeps its own `votes`** (now one: S/RES/2839(2026), meeting
-  S/PV.10280 not yet fetched). Decision D4 is open.
+- **A resolution without a vote event keeps its own `votes`** (its meeting record is not
+  fetched yet). `sc.check` and `python -m sc.db issues` list them (issue `no_vote_event`).
 - **A communiqué is a private meeting.** `fetch.py` reads the type from page 1 of the PDF.
 - **`vote_events.evidence` keeps what the record printed** (roll call, announced counts, the
   parser's vote type), also when `votes` comes from the catalogue. `sc.check` compares them.

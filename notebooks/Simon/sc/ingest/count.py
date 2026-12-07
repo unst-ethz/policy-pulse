@@ -41,9 +41,6 @@ from sc.ingest.countries import CountryTable, same_country
 from sc.ingest.record import LABEL_VOTE, load_records
 from sc.splitter import body_start, split_sentences
 
-# Reason model, step 2: published reason sentences needed for a lower 95 % bound >= 95 % precision.
-NEEDED = "~60 if none are wrong, ~125 at 98 % observed precision, ~310 at 97 %"
-
 
 def n_sentences(text: str, speaker: str | None = None) -> int:
     """Returns the number of sentences as in the reason model's table (speaker prefix removed)."""
@@ -141,7 +138,7 @@ def _outcome(ev: dict, cat: dict | None, totals: tuple, flags: list) -> str:
     """Returns the merge status of `outcome`. Only the catalogue's veto marker can be compared.
     Rule: the record wins (the President announces the result). The catalogue marks any draft
     with a permanent member's "no" as vetoed, also when it had fewer than 9 votes in favour and
-    failed anyway (S/2026/870, PECULIARITIES 1.7): rule `under_9_votes`."""
+    failed anyway (S/2026/870): rule `under_9_votes`."""
     if not cat:
         return REC_ONLY
     if cat["vetoed"] == (ev["outcome"] == "vetoed"):
@@ -190,8 +187,8 @@ def issue(flag: str) -> dict:
 
 
 def sponsors(cat: dict) -> list[dict]:
-    """Returns Janic's Sponsor rows for the 710 names of a draft. No country matching here: the
-    GA job's sponsor matching fills `country_code` and `sponsor_type` later."""
+    """Returns Sponsor rows (data-layer plan) for the 710 names of a draft. No country matching
+    here: the GA job's sponsor matching fills `country_code` and `sponsor_type` later."""
     return [
         {"sponsor": name, "country_code": None, "sponsor_type": None, "sponsor_kind": None,
          "source_field": "710", "draft_symbol": cat["draft"], "draft_undl_id": cat["_id"],
@@ -312,7 +309,7 @@ def merge_event(
 def resolution_docs(cat_votes: list[dict], drafts: list[dict], events: list[dict]) -> list[dict]:
     """Returns the SC rows of `resolutions`: one per catalogue voting record of a resolution.
 
-    The votes stay in vote_events (one source, D4). A resolution whose meeting record has not been
+    The votes are stored only in vote_events. A resolution whose meeting record has not been
     parsed has no vote event, so it keeps its own `votes`. The totals are the vote event's (the
     record can win over the catalogue, `vote_events.merge`), else the catalogue's 996.
     """
@@ -526,16 +523,13 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict]) -> str:
     years = sorted({m["year"] for m in meetings.values()})
     drafts = [e for e in ev if e["event_type"] == "draft"]
     with_votes = [p for p in per_meeting if p["n_events"]]
-    test = [e for e in ev if e["year"] == 81]
     n_cat = sum(e["vote_source"] == "catalogue" for e in ev)
     diff = [p for p in per_meeting if p["index_not_in_record"] or p["record_not_in_index"]]
     flagged = [e for e in ev if e["parse_flags"]]
 
-    out = ["# SC vote events: count report (Execution step 1)", ""]
+    out = ["# SC vote events: count report", ""]
     out.append(
         f"Generated {date.today().isoformat()} by `notebooks/Simon/sc/ingest/count.py`. "
-        "Counts cover **only the records fetched so far** (first table), not yet the whole of "
-        "years 80–81. "
         "Where each number comes from: `SOURCES.md`."
     )
 
@@ -585,28 +579,6 @@ def report(meetings: dict, per_meeting: list[dict], ev: list[dict]) -> str:
         "Sentences after (members)": total("n_sentences_after"),
     })  # fmt: skip
     out.append(f"\nNot attached to a vote: {sum(p['n_unattached'] for p in with_votes)} turns.")
-
-    draft_clusters = {e["cluster"] for e in ev if e["event_type"] == "draft"}
-    test_scope = [e for e in test if e["cluster"] in draft_clusters]
-    out += ["", "## Go/no-go numbers", ""]
-    out += [
-        "Scope: **draft votes** (what the app shows and the plan evaluates). Amendment and "
-        "procedural votes are kept as scaffolding: they separate the roll calls and keep "
-        "statements about them off the draft. Statements of a cluster that contains a draft vote "
-        "count for the draft.",
-        "",
-        f"- Needed for the test set (Reason model, step 2): {NEEDED} published reason sentences.",
-        f"- Year 81, draft votes: {sum(e['event_type'] == 'draft' for e in test)} drafts, "
-        f"{total('n_statements_after')(test_scope)} member statements after the vote "
-        f"({total('n_sentences_after')(test_scope)} sentences), "
-        f"{total('n_statements_before')(test_scope)} before.",
-        f"- Year 81, all kinds of vote: {len(test)} vote events, "
-        f"{total('n_statements_after')(test)} member statements after the vote "
-        f"({total('n_sentences_after')(test)} sentences), "
-        f"{total('n_statements_before')(test)} before.",
-        "- How many sentences state a reason is unknown until the pilot labelling (step 6): "
-        "this is the pool, not the yield.",
-    ]
 
     out += ["", "## Record vs catalogue", ""]
     out += [

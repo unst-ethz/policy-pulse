@@ -1,4 +1,4 @@
-"""Step 0: fetch Security Council meeting records (S/PV) and write their meetings.
+"""Fetches Security Council meeting records (S/PV) and write their meetings.
 
 MARC search (metadata.un.org) lists the records of a Council year; the English PDFs come from the
 UN Official Document System (documents.un.org). Re-runs are idempotent: PDFs already on disk are

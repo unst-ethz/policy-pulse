@@ -4,7 +4,7 @@ Works on the paragraphs from paragraphs.py. `read_record(paras, page1)` returns 
 the statements and the vote events with their before/after statements; `load_records()` does that
 for every parsed meeting. Used by count.py, statements.py and links.py.
 
-Reading rules (vote_rationale_decisions.md, "Linking"):
+Reading rules (all rules: ingest/RULES.md):
 - A vote event is anchored on its roll call ("In favour:", "Against:", "Abstaining:"), which the
   record prints for every vote. The President's paragraph before it says what was put to the vote;
   the paragraph after it gives the result.
@@ -336,7 +336,7 @@ def vote_events(items: list[dict]) -> list[dict]:
             i += 1
             continue
         start, texts = i, []
-        # The roll call spans the label and list paragraphs. It also includes (PECULIARITIES.md)
+        # The roll call spans the label and list paragraphs. It also includes PDF quirks:
         # a label that paragraphs.py missed, a list after a label glued to the previous paragraph,
         # and a list that runs on over a page break (ends in ",").
         while i < len(items) and (

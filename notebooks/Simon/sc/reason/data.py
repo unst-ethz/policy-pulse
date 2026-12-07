@@ -1,7 +1,7 @@
-"""Step 6: data for the Reason sentence classifier (label sets + sentence table -> token windows).
+"""Data for the Reason sentence classifier (label sets + sentence table -> token windows).
 
-A statement becomes one or more windows of whole sentences (model A, see
-vote_rationale_decisions.md):
+A statement becomes one or more windows of whole sentences (model A,
+train.py):
 
     [CLS] After the vote. [SEP] s0 [SEP] s1 [SEP] ... [SEP]
 

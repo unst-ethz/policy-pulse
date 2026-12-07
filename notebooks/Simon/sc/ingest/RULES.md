@@ -5,9 +5,8 @@ rules rely on **fixed words**: the Council's records use the same formulas in ev
 short phrase is enough to find a call to vote, a result, a block of explanations or a stated
 position. This file says which phrases, what each one decides, and where the code is.
 
-Related files: `SOURCES.md` (which field comes from the catalogue, which from the PDF),
-`PECULIARITIES.md` (quirks of the sources), `GLOSSARY.md` (terms). **When you change a rule in the
-code, change it here too.**
+Related file: `SOURCES.md` (which field comes from the catalogue, which from the PDF). **When
+you change a rule in the code, change it here too.**
 
 Principles:
 
@@ -143,10 +142,9 @@ and then the draft in S/PV.9866). Explanations before or after the cluster belon
 | Group statement | `on behalf of <Name>` in the first 400 characters; not `my`, `our`, `its`, `their`, `the Government`, `the people`, `the President`, `the Secretary-General`; name not starting with `Government`, `Republic`, `Kingdom`, `State of`, `President`, `Prime Minister`, `Minister`; not the speaker's own country; not after "statement delivered/made" (the speaker only aligns with it) | `speaker.on_behalf_of = Name` (information only; the statement counts for the speaking country; issue `group_tag`); else the speech index's group bracket | `statements.ON_BEHALF`, `NOT_A_GROUP`, `OTHERS_STATEMENT` |
 
 **Known fault of the group rule (not fixed):** the name must start with a capital letter. So "on
-behalf of **the three** African members" (A3) does not match, and about 25 A3 statements in years
-80–81 are missed. And "the resolution submitted by Bahrain on behalf of the GCC" marks the speaker
+behalf of **the three** African members" (A3) does not match, and these A3 statements are
+missed. And "the resolution submitted by Bahrain on behalf of the GCC" marks the speaker
 (France, Latvia in S/PV.10119) as a group statement, but there the phrase describes the sponsor.
-See `../../vote_rationale_decisions.md`, "UI prototype", follow-ups.
 
 ## 5. Before and after the vote (`record.py` `attach_statements`)
 
@@ -195,7 +193,7 @@ its sentence (`sentences[k].stated_votes`):
    events, sentences with `proposal / procedural / adjourn / motion / postpone` to procedural ones,
    the rest to the draft.
 6. **Ambiguous:** a sentence about one `amendment` without its symbol, in a cluster of several
-   amendments ("the third amendment") → not compared (PECULIARITIES 4.11).
+   amendments ("the third amendment") → not compared.
 7. **Combine** several cues (for the review only; each cue is stored as its own stated vote): one
    vote → that one; `not_Y` + `A` or `not_Y` + `N` → the specific one; anything else → `conflicting`.
 8. **Compare** with the recorded vote: `Y`↔`Y`, `N`↔`N`, `A`↔`A`, `not_Y`↔`N` or `A` → `consistent`,
@@ -205,9 +203,8 @@ its sentence (`sentences[k].stated_votes`):
 
 | What | Rule |
 |---|---|
-| Placeholder for the reason | the sentence with the stated vote (section 6) if there is one, else the first sentence of the statement |
-| Speaker prefix removed | start of text up to `(Country)` + optional `(spoke in X)` + `:` |
-| First sentence | split at `.`, `!`, `?` + space + capital letter or quote; not after `Mr.`, `Mrs.`, `Ms.`, `Dr.`, `No.`, `St.` |
+| Reason sentences | the sentences with `reason_score` ≥ 0.5 (`REASON_CUTOFF`, not calibrated), at most `REASON_MAX_SHOWN`; else the top sentence in grey ("Model unsure"); no scores: "[no model output]" |
+| Sentences | the stored `statements.sentences` (section 6, `splitter.py`); the speaker label is not a sentence |
 | Outcome label | `adopted` → "Adopted", `failed` → "Not adopted", `vetoed` → "Vetoed" (section 3.2); the page banner explains the three in one line each (section 1) |
 
 ## Robust parsing (how the rules stay few)
@@ -219,9 +216,7 @@ not from the words.
 
 Open ideas: group the President's paragraphs by their first words to find the templates in the data;
 list facts that must always be true (a roll call has 15 names); save the 10-record hand check as
-regression fixtures; use an LLM as a second reader for stated votes only. Still waiting for
-approval: speaker headings typeset in roman (3 of 13,309) and a speaker name that must contain a letter
-(1 false turn in S/PV.10201).
+regression fixtures; use an LLM as a second reader for stated votes only.
 
 ## Known limits
 
@@ -234,7 +229,7 @@ approval: speaker headings typeset in roman (3 of 13,309) and a speaker name tha
 - Links and positions are rule-based and not yet checked by hand (`links_review.csv`,
   `positions_review.md`); the plan's exit criteria are those manual checks.
 - Stated votes: amendments named by ordinal or sponsor ("the third amendment") can't be told apart
-  within a cluster; such stated votes are marked `ambiguous` (PECULIARITIES 4.11).
+  within a cluster; such stated votes are marked `ambiguous`.
 - A before-block without the President's announcement is taken to be the speakers since the last vote
   or heading, and flagged `before_block_unannounced`.
 - After-vote blocks end at the President's next intervention that is not a national statement or a

@@ -11,7 +11,8 @@ The text is stored once, as `sentences` (splitter.py); the speaker label before 
 sentence is `speaker.label`. Later jobs write their own fields: links.py (`derived.links`,
 `sentences[].mentions`), positions.py (`sentences[].stated_votes`), reason/train.py `predict`
 (`sentences[].reason_score`). A statement whose text and splitter are unchanged keeps them; a
-changed one is replaced whole, which clears them (PIPELINE_CONSOLIDATION.md, section 3, rule 1).
+changed one is replaced whole, which clears them: a new text or splitter can move the sentence
+indices that those fields point to.
 
 The script also sets the fields of `meetings` that come from the record: `members` (ISO3, from
 the cover page), `agenda_items` (the headings) and `n_statements`.
@@ -104,7 +105,7 @@ def spoke_in_parts(spoke_in: str | None) -> tuple[str | None, str | None]:
 
 
 def speaker_role(role: str, printed: str | None, kind: str, source: str | None = None) -> str:
-    """Returns Janic's speaker role for a statement of the record.
+    """Returns the data-layer plan's speaker role for a statement of the record.
 
     presiding -> chair; national -> member_state (with national_capacity). A speaker is a
     member_state or an observer by the kind of its affiliation in sc_country_names; a speaker
@@ -199,9 +200,9 @@ def statement_doc(s: dict, meeting: dict, speeches: list[dict], turns_of: Counte
 def save_statements(docs: list[dict]) -> int:
     """Writes the statements; returns how many kept the later jobs' fields.
 
-    A new statement, or one with a new text or splitter, is replaced whole (rule 1). Otherwise only
-    the fields of this script are set, so `derived` and the sentence fields of later jobs stay.
-    Statements that the records no longer have are deleted.
+    A new statement, or one with a new text or splitter, is replaced whole, because its sentence
+    indices can move. Otherwise only the fields of this script are set, so `derived` and the
+    sentence fields of later jobs stay. Statements that the records no longer have are deleted.
     """
     stored = {d["_id"]: d for d in db()[STATEMENTS].find({"source_dataset": "SC"}, SENTENCE_KEYS)}
     ids = {d["_id"] for d in docs}

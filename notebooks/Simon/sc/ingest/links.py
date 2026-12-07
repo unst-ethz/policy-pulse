@@ -3,7 +3,7 @@
 A statement in the block before or after a cluster of votes (record.attach_statements) is linked
 to every event of that cluster. `scope` is `single` for a cluster of one vote and `cluster` when
 the block covers several votes and the speech may mean any of them (the event type is in the vote
-event). The links go into the statement: `derived.links` (Janic's Link, plus `vote_event_id`,
+event). The links go into the statement: `derived.links` (the plan's Link, plus `vote_event_id`,
 `timing` and `scope`). The script also writes `sentences[].mentions`: the draft and resolution
 symbols that a sentence names.
 

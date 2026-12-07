@@ -8,8 +8,8 @@ statement cut, the country and the vote link; a `differs` is almost always a bug
 For each link of a Council member's statement (group statements included: a statement counts for
 the country that gives it; no non-members), a
 sentence is matched against cues whose subject is the speaker's side ("we", "my delegation", the
-country's name). The cue list, its exceptions and the cases are in RULES.md (stated vote) and
-PECULIARITIES.md (4.9 to 4.13).
+country's name). The cue list, its exceptions and the cases are in RULES.md, section 6
+(stated vote).
 
 Each cue becomes a `StatedVote` on the sentence that holds it (`sentences[k].stated_votes`). The
 comparison with the recorded vote is not stored (computed on read); for the review it is
@@ -364,7 +364,7 @@ def review(rows: list[dict]) -> str:
     """Returns the Markdown text of positions_review.md."""
     drafts = [r for r in rows if r["event_type"] == "draft"]
     out = [
-        "# Stated votes: review (Execution step 5)",
+        "# Stated votes: review",
         "",
         "Links of Council members' own statements. **Scope: draft votes** (what the app shows and "
         "the plan evaluates); amendment and procedural votes are scaffolding, counted separately.",

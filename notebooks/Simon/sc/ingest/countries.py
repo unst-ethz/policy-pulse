@@ -8,9 +8,10 @@ roll calls) goes into `sc_country_names` (`_id` = the name). The first source th
 3. member_states (the app's table: English names, former names, variants), exact match
 4. the catalogue's voting data (Council members), by longest prefix
 
-`kind` uses Janic's sponsor types: `state`, `observer` (observer States and organisations such as
-the European Union), `un_body`, `group`, `unknown`. Unmapped names keep `iso_code: null`;
-statements.py then stores no `speaker.affiliation`, and positions.py leaves them out.
+`kind` uses the data-layer plan's sponsor types: `state`, `observer` (observer States and
+organisations such as the European Union), `un_body`, `group`, `unknown`. Unmapped names keep
+`iso_code: null`; statements.py then stores no `speaker.affiliation`, and positions.py leaves
+them out.
 To review a name, set `iso_code` and `kind` on its document and `reviewed: true` (Compass, mongosh).
 The module also holds the name helpers that record.py, count.py and statements.py share.
 

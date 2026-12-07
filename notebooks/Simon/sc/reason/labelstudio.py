@@ -1,4 +1,4 @@
-"""Step 6, labelling: Label Studio tasks for Simon, and the converter back to label rows.
+"""Labelling: Label Studio tasks for the human annotator, and the converter back to label rows.
 
 Guideline: `REASON_GUIDELINE.md` (`GUIDELINE` below must match its header). Sentences: the frozen
 table (`sentences.VERSION` in `sc_reason_sentences`). Every label points to a `sentence_id` there.
@@ -8,13 +8,13 @@ Labels go to `sc_reason_labels`, one `label_set` per source (`human_check`, `age
 The files in DATA_DIR/reason/labelstudio/ (config, task files and their manifests, exports) are the
 interface to Label Studio, so they stay files.
 
-Three task sets (rationale in vote_rationale_decisions.md):
+Three task sets:
 - `check`: 20 train statements (2025, before 1 Nov) for the guideline check. Statements quoted in
   the guideline are left out.
 - `check2`: 10 more train statements, not in `check`, for the second check (guideline v0.3).
   Own random seed, so it does not move `check` or `test`.
-- `test`: 50 statements of 2026 (the test split), labelled blind by Simon. Selected on metadata
-  only. This script never prints test text.
+- `test`: 50 statements of 2026 (the test split), labelled blind by the human annotator.
+  Selected on metadata only. This script never prints test text.
 
 Task files are written once, because the selection must not move once labelling starts. `--force`
 rewrites them.

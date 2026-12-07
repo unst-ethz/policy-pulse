@@ -1,4 +1,4 @@
-"""Step 6: write the frozen sentence table the reason model is labelled and trained on.
+"""Writes the frozen sentence table the reason model is labelled and trained on.
 
 Labels point to sentence IDs, so the sentences must never change once labelling starts. This script
 writes a VERSIONED copy (`sc_reason_sentences`, field `version`) and never overwrites it. A re-run
@@ -27,7 +27,7 @@ Splits, by meeting and time:
     uv run python -m sc.reason.sentences                 # checks version 1
     uv run python -m sc.reason.sentences --version 2     # a new frozen version
 
-Run from notebooks/Simon. Background and counts: REASON_STATUS.md.
+Run from notebooks/Simon.
 Output: `sc_reason_sentences` (one row per sentence, `sentence_id` = `<statement_id>:<k>`),
 `sc_reason_versions` (the manifest: hash, counts, rules), and
 DATA_DIR/reason/sentences_v<N>.sample.md (a few statements to read by eye).
@@ -141,7 +141,8 @@ def build() -> tuple[list[dict], dict]:
 
 
 def check_frozen(version: int) -> Counter:
-    """Checks a frozen table: its manifest hash, and rule 4 of PIPELINE_CONSOLIDATION.md.
+    """Checks a frozen table: its manifest hash, and that each frozen sentence still equals
+    `sentences[k].text` and `para` of its statement, with the same `text_sha256`.
 
     Returns:
         The number of frozen sentences per problem; empty if all match.

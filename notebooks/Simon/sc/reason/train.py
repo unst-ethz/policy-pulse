@@ -1,4 +1,4 @@
-"""Step 6, the Reason sentence classifier (model A in vote_rationale_decisions.md).
+"""The Reason sentence classifier (model A).
 
     uv run --group reason python -m sc.reason.train zeroshot                 # NLI baseline on dev
     uv run --group reason python -m sc.reason.train train --name A --seeds 1 2 3
@@ -9,7 +9,7 @@
 
 Model A puts a linear head on the `[SEP]` after each sentence (windows: data.py) and trains
 with BCE. The base model is DeBERTa-v3-base (NLI), pinned to one commit. The best epoch is chosen by
-average precision on dev. Details: vote_rationale_decisions.md.
+average precision on dev.
 
 Dev labels are the teacher's (Sonnet pre-labels), so dev measures agreement with the teacher, not
 truth. `predict` writes scores only, never text: `sentences[k].reason_score` and
