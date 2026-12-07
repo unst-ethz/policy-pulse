@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import sys
 import time
+import unicodedata
 
 import pymupdf
 import requests
@@ -36,7 +38,7 @@ from sc.common import (
     resumption,
     to_date,
 )
-from sc.db import MEETINGS, db
+from sc.db import MEETINGS, db, job_done
 from sc.ingest.marc import ODS_ACCESS, make_session, marc_search
 
 # Months that make up the test subset: the multi-vote stress case S/PV.9866 is on 24 Feb 2025.
@@ -98,14 +100,24 @@ def pdf_issues(ods: dict) -> list[dict]:
     return []
 
 
+# Private meetings get an "Official communiqué" in place of a verbatim record. Some covers print
+# it without the accent ("Official Communique", S/PV.9910).
+COMMUNIQUE = re.compile(r"communiqu[eé]", re.I)
+
+
+def meeting_type_of(first_page: str) -> str:
+    """Returns "private" if the cover page is an official communiqué, else "public"."""
+    head = unicodedata.normalize("NFC", first_page[:2500])
+    return "private" if COMMUNIQUE.search(head) else "public"
+
+
 def pdf_facts(path) -> tuple[str, dict]:
     """Returns the meeting type and the PDF facts: pages, provisional flag, hash of the text."""
     with pymupdf.open(path) as doc:
         pages = [page.get_text() for page in doc]
     first = pages[0] if pages else ""
     head = first[:2500].lower()
-    # Private meetings get an "official communiqué" in place of a verbatim record.
-    meeting_type = "private" if "communiqué" in head else "public"
+    meeting_type = meeting_type_of(first)
     return meeting_type, {
         "n_pages": len(pages),
         "provisional": "provisional" in head,
@@ -142,6 +154,8 @@ def fetch_one(
             meeting_type, facts = pdf_facts(path)
             ods = {k: v for k, v in ods.items() if k != "error"}
             return {**ods, **facts, "available": True, "status": "downloaded"}, meeting_type, False
+        with pymupdf.open(path) as doc:  # cheap: page 1 only; applies a corrected type rule
+            meeting_type = meeting_type_of(doc[0].get_text() if len(doc) else "")
         return ods, meeting_type, False
 
     base = {"symbol": symbol}
@@ -236,6 +250,7 @@ def main() -> None:
             time.sleep(DOWNLOAD_PAUSE_S)
     total = db()[MEETINGS].count_documents({"source_dataset": "SC"})
     print(f"network requests: {n_network}; selection status: {status}; meetings: {total}")
+    job_done("fetch", selected=len(selected), meetings=total)
 
 
 if __name__ == "__main__":

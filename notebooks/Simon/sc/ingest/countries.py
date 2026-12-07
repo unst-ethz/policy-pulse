@@ -3,7 +3,7 @@
 Every distinct name from the parsed records (speaker headings, national statements, cover pages,
 roll calls) goes into `sc_country_names` (`_id` = the name). The first source that knows it wins:
 
-1. rows already marked `reviewed = yes` in the CSV (kept on every re-run)
+1. rows already marked `reviewed: true` (kept on every re-run, also when no record uses the name)
 2. MANUAL: observers that member_states does not have
 3. member_states (the app's table: English names, former names, variants), exact match
 4. the catalogue's voting data (Council members), by longest prefix
@@ -24,7 +24,7 @@ import sys
 from collections import Counter
 
 from sc.common import REPO_ROOT
-from sc.db import CATALOG_VOTES, COUNTRY_NAMES, db, save
+from sc.db import CATALOG_VOTES, COUNTRY_NAMES, db, job_done, save
 
 # Not in member_states: observer States and organisations that speak in the Council.
 MANUAL = {
@@ -35,6 +35,11 @@ MANUAL = {
     "african union": (None, "observer"),
     "league of arab states": (None, "observer"),
     "organisation of islamic cooperation": (None, "observer"),
+    # Named only in the President's announcement ("the Permanent Observer of …"), record.py FLOOR.
+    "sovereign order of malta": (None, "observer"),
+    "international organisation of la francophonie": (None, "observer"),
+    "intergovernmental authority on development": (None, "observer"),
+    "international atomic energy agency": (None, "un_body"),
 }
 KINDS = ("state", "observer", "un_body", "group", "unknown")
 
@@ -136,11 +141,16 @@ def names_in_records() -> tuple[Counter, dict[str, str]]:
 def main() -> None:
     """Rebuilds sc_country_names, keeping the rows that a person has reviewed."""
     uses, example = names_in_records()
-    reviewed = {r["_id"]: r for r in db()[COUNTRY_NAMES].find({"reviewed": True})}
+    stored = {r["_id"]: r for r in db()[COUNTRY_NAMES].find()}
+    reviewed = {k: r for k, r in stored.items() if r.get("reviewed")}
     ms_keys, catalogue = member_states(), catalogue_codes()
+    # Without the member_states table, keep its earlier matches; do not make them unmapped.
+    ms_old = {} if ms_keys else {k: r for k, r in stored.items() if r["method"] == "member_states"}
 
     rows = []
-    for name in sorted(uses):
+    # A reviewed name stays even when no parsed record uses it any more (a corrected PDF): the
+    # review is work that no job can make again.
+    for name in sorted(set(uses) | set(reviewed)):
         key = country_key(name)
         if name in reviewed:
             r = reviewed[name]
@@ -149,6 +159,8 @@ def main() -> None:
             (code, kind), method = MANUAL[key], "manual"
         elif key in ms_keys:
             code, kind, method = ms_keys[key], "state", "member_states"
+        elif name in ms_old:
+            code, kind, method = ms_old[name]["iso_code"], ms_old[name]["kind"], "member_states"
         elif code := by_prefix(name, catalogue):
             kind, method = "state", "catalogue"
         else:
@@ -156,7 +168,8 @@ def main() -> None:
         issues = [{"code": "country_unmapped", "detail": None}] if method == "unmapped" else []
         rows.append({"_id": name, "iso_code": code, "kind": kind, "method": method,
                      "reviewed": name in reviewed, "n_uses": uses[name],
-                     "example": example[name], "issues": issues})  # fmt: skip
+                     "example": example.get(name, reviewed.get(name, {}).get("example")),
+                     "issues": issues})  # fmt: skip
     bad = [r["_id"] for r in rows if r["kind"] not in KINDS]
     if bad:
         sys.exit(f"kind not in {KINDS}: {bad}")
@@ -164,6 +177,7 @@ def main() -> None:
     save(COUNTRY_NAMES, rows, scope={})
     by_method = Counter(r["method"] for r in rows)
     print(f"{len(rows)} names: " + ", ".join(f"{n} {m}" for m, n in by_method.most_common()))
+    job_done("countries", names=len(rows), member_states=bool(ms_keys))
     unmapped = [r["_id"] for r in rows if r["method"] == "unmapped"]
     if unmapped:
         print(f"unmapped (no ISO3 in statements until reviewed): {unmapped}")

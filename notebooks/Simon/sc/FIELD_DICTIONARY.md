@@ -1,42 +1,46 @@
 # SC field dictionary
 
-*30 Nov 2026. SC only, years 80 and 81. Section 1 (the four documents) is generated from
-`schema.py` by `python -m sc.schema`; the other sections are written by hand.*
+*7 Dec 2026. SC only, years 80 and 81. Section 1 (the four documents) and the merge status
+in section 0 are generated from `schema.py` by `python -m sc.schema`; the rest is written by hand.*
 
 Where each field comes from (MARC tag or PDF step): `ingest/SOURCES.md`. Meaning of the `issues`
-codes: `ingest/SOURCES.md`, section "Cross-checks". Reason model: `reason/REASON_STATUS.md`. Why the
-documents look like this: `PIPELINE_CONSOLIDATION.md`.
+codes and of the `sc.check` codes: `ingest/SOURCES.md`, sections "Cross-checks" and "`sc.check`".
 
-**How to read the types.** Same style as `data_layer_idea.md`. `T | null`: the field exists and can be
+**How to read the types.** TypeScript style, as in the team's data-layer plan. `T | null`: the field exists and can be
 null. `field?`: the key can be missing. `ISO3`: three-letter country code. `Date`: a BSON date
 (dates are midnight UTC).
 
 ## 0. Collections and keys
 
-All data is in MongoDB (`db.py`). **Documents** are the collections of `data_layer_idea.md`; MongoDB
+All data is in MongoDB (`db.py`). **Documents** are the collections of the team's data-layer plan; MongoDB
 checks them with the validators from `schema.py`. **Pipeline data** (prefix `sc_`) is the SC jobs'
 own: caches of a source keep the source's names (rule T1).
 
 | Collection | One document is | Count | `_id` | Kind |
 |---|---|---|---|---|
 | `meetings` | one meeting record | 521 | ODS symbol | document |
-| `vote_events` | one vote in a meeting (draft, amendment, procedural), votes inside | 90 | `<meeting>#v<seq>` | document |
-| `statements` | one speaker turn, sentences, links, stated votes and reason scores inside | 13,970 | `<meeting>#s<seq>` | document |
-| `resolutions` (SC rows) | one SC resolution (catalogue voting data) | 71 | `undl_id` | document |
-| `sc_meeting_pages` | the PDF text of one meeting, by page | 502 | symbol | pipeline |
-| `sc_meeting_paragraphs` | one paragraph of a record | 96,407 | `<symbol>#p<para>` | pipeline |
-| `sc_catalog_drafts` | one draft or amendment (B02) | 84 | `undl_id` | pipeline (cache) |
-| `sc_catalog_votes` | one voting record (B23) | 72 | `undl_id` | pipeline (cache) |
-| `sc_catalog_speeches` | one speaker at one meeting (B22) | 8,401 | `undl_id` | pipeline (cache) |
-| `sc_marc_records` | the full MARC record of one draft or vote, unchanged | 156 | `undl_id` | pipeline (cache) |
-| `sc_country_names` | one printed country name and its ISO3 code (reviewed by hand) | 184 | the name | pipeline |
+| `vote_events` | one vote in a meeting (draft, amendment, procedural), votes inside | 92 | `<meeting>#v<seq>` | document |
+| `statements` | one speaker turn, sentences, links, stated votes and reason scores inside | 14,503 | `<meeting>#s<seq>` | document |
+| `resolutions` (SC rows) | one SC resolution (catalogue voting data) | 72 | `undl_id` | document |
+| `sc_meeting_pages` | the PDF text of one meeting, by page, and the margin log | 516 | symbol | pipeline |
+| `sc_meeting_paragraphs` | one paragraph of a record | 99,729 | `<symbol>#p<para>` | pipeline |
+| `sc_catalog_drafts` | one draft or amendment (B02) | 85 | `undl_id` | pipeline (cache) |
+| `sc_catalog_votes` | one voting record (B23) | 73 | `undl_id` | pipeline (cache) |
+| `sc_catalog_speeches` | one speaker at one meeting (B22) | 8,653 | `undl_id` | pipeline (cache) |
+| `sc_marc_records` | the full MARC record of one draft or vote, unchanged | 158 | `undl_id` | pipeline (cache) |
+| `sc_country_names` | one printed country name and its ISO3 code (reviewed by hand) | 194 | the name | pipeline |
 | `sc_reason_sentences` | one sentence of a linked member statement, in one frozen version | 9,842 (v1) | `v<version>/<sentence_id>` | pipeline (frozen) |
 | `sc_reason_versions` | the manifest of one frozen version | 1 | version | pipeline |
-| `sc_reason_labels` | one label of one sentence, in one label set | — | `<label_set>/<sentence_id>` | pipeline |
-| `sc_reason_runs` | one model run: config, metrics, dev predictions | — | run | pipeline |
+| `sc_reason_labels` | one label of one sentence, in one label set | 7,392 | `<label_set>/<sentence_id>` | pipeline |
+| `sc_reason_runs` | one model run: config, metrics, dev predictions | 10 | run | pipeline |
+| `sc_job_runs` | the last finished run of one job: `finished_at`, `counts` | 8 | job name | pipeline (`db.job_done`) |
+| `sc_check_findings` | one finding of the last `sc.check` run | 548 | `<code>\|<collection>\|<doc_id>\|<n>` | pipeline (`check.py`) |
+| `sc_check_runs` | the counts per code of one `sc.check` run | — | run time (ISO) | pipeline (`check.py`) |
 
-Files (not data): PDFs, model weights, Label Studio and subagent files, and the reports
-`count_report.md`, `links_review.csv`, `positions_review.md` (in `data/sc_meeting_records/`).
+Counts of 7 Dec 2026. Files (not data): PDFs, model weights, Label Studio and subagent files,
+backups (`backup/<time>/<collection>.jsonl`, from `python -m sc.db backup`), and the reports
+`count_report.md`, `links_review.csv`, `positions_review.md`, `check_report.md`,
+`check_findings.csv` (in `data/sc_meeting_records/`).
 
 **Who writes what.** Each job writes only its own fields (`$set`), so the jobs do not overwrite
 each other:
@@ -50,6 +54,13 @@ each other:
 | `statements` | `derived.links`, `derived.links_at`, `sentences[].mentions` | `links.py` |
 | `statements` | `sentences[].stated_votes`, `derived.stated_votes_at` | `positions.py` |
 | `statements` | `sentences[].reason_score`, `derived.reason_run` | `reason/train.py predict` |
+| `sc_meeting_pages`, `sc_meeting_paragraphs` | all | `paragraphs.py` |
+| `sc_catalog_*`, `sc_marc_records` | all; a run replaces only the `council_year`s it reads | `catalog.py` |
+| `sc_country_names` | all; rows with `reviewed: true` are kept as they are | `countries.py` (a person reviews) |
+| `sc_reason_sentences`, `sc_reason_versions` | all, once per version (then frozen) | `reason/sentences.py` |
+| `sc_reason_labels` | all; a re-import can add labels, never delete them | `reason/labelstudio.py` |
+| `sc_job_runs` | one row per job | every job (`db.job_done`) |
+| `sc_check_findings`, `sc_check_runs` | all | `check.py` (reads all other collections, writes none) |
 
 **Joins.**
 
@@ -64,6 +75,30 @@ sentence_id = statements._id + ":" + index in statements.sentences
 **Vote codes.** `Y` yes, `N` no, `A` abstain, `X` did not vote (the Library's codes). A stated vote can
 also be `not_Y` (against or abstained).
 
+<!-- generated by `python -m sc.schema` (merge status): begin. Do not edit. -->
+
+**Merge status** (`vote_events.merge`). Four fields of a vote event can come from both the catalogue and the record (PDF). `merge.<field>` says how count.py chose the value. Null: neither source gives a value.
+
+| Status | Meaning |
+|---|---|
+| `same` | Both sources give the same value. |
+| `catalogue_only` | Only the catalogue gives a value. |
+| `record_only` | Only the record (PDF) gives a value; it fills the gap. |
+| `record_wins` | The values differ; a rule keeps the record's value. |
+| `catalogue_wins` | The values differ; a rule keeps the catalogue's value. |
+| `unresolved` | The values differ and no rule decides; the catalogue's value stays until a person decides (`sc.check`: `merge_unresolved`, error). |
+
+| Field | Rule when the values differ |
+|---|---|
+| `votes` | The source whose totals equal the President's announced result wins (`matches_announced`); both or neither: `unresolved`. The totals and `vetoed_by` are counted from the votes that are kept. |
+| `outcome` | The record wins, because the President announces the result (`president_announced`; `under_9_votes`: the catalogue also marks a veto when the draft had fewer than 9 votes in favour, S/2026/870). Only the catalogue's veto marker (089 $a) is compared. |
+| `event_type` | The catalogue wins (`catalogue_title`: its 245 $a title). |
+| `resolution` | No rule: two different numbers are `unresolved`. |
+
+A status `*_wins` or `unresolved` adds an issue `<field>_differ(s)` on the event: `kept=record|catalogue rule=… record=… catalogue=…`. More: `ingest/SOURCES.md`, "Merge status".
+
+<!-- generated (merge status): end -->
+
 **Computed on read, not stored** (rule T10): the Council year (from `date`; 80 = 2025), whether a
 speaker is a Council member (`speaker.affiliation` in `meetings.members`), whether a statement is
 for a group (`speaker.on_behalf_of` not null), the recorded vote of a speaker
@@ -74,6 +109,283 @@ for a group (`speaker.on_behalf_of` not null), the recorded vote of a speaker
 ## 1. Documents
 
 <!-- generated by `python -m sc.schema`: begin. Do not edit by hand. -->
+
+### Overview
+
+Each block: the document of one collection, then the types inside it that an earlier block does not have. The comment is the first sentence of the description in the tables below.
+
+```tsx
+type Vote = "Y" | "N" | "A" | "X"  // yes / no / abstention / non-voting (the Library's codes)
+type MergeStatus =                 // how count.py chose a value that both sources can give
+  | "same"                         // Both sources give the same value
+  | "catalogue_only"               // Only the catalogue gives a value
+  | "record_only"                  // Only the record (PDF) gives a value; it fills the gap
+  | "record_wins"                  // The values differ; a rule keeps the record's value
+  | "catalogue_wins"               // The values differ; a rule keeps the catalogue's value
+  | "unresolved"                   // The values differ and no rule decides; the catalogue's value stays until a person decides (`sc.check`: `merge_unresolved`, error)
+```
+
+**`meetings`**: One meeting record (`S/PV`).
+
+```tsx
+type Meeting = {
+  _id: string                      // ODS symbol: `S/PV.9908(Resumption1)`
+  source_dataset: "SC"
+  body: "SC"
+  session: null                    // The SC has no session
+  meeting_number: number
+  resumption: number | null        // 1 for `S/PV.9908(Resumption1)` (new)
+  date: Date
+  title: string                    // Catalogue title
+  record_type: "PV"
+  meeting_type: "public" | "private" | null // private = the record is a communiqué (new)
+  members?: ISO3[]                 // Council members, from the cover page (new)
+  agenda_items: AgendaItem[]       // From the headings of the record, in order
+  issues: Issue[]                  // `pdf_missing`, `pdf_error` (fetch.py) (new)
+  n_statements: number
+  source_used: "ods"
+  sources: Sources
+  source_updated_at: Date | null   // The brief MARC search result has no `updated`, so null for now
+  inserted_at?: Date               // Set on the first insert only
+}
+
+type AgendaItem = {
+  number: null                     // The SC record does not number its agenda items
+  title: string                    // A heading of the record
+}
+
+type CatalogueSource = {
+  undl_id: string
+  symbol: string                   // Catalogue form: `S/PV.9908 (Resumption 1)`
+}
+
+type Issue = {
+  code: string                     // snake_case code, e.g. `totals_mismatch` (list in ingest/SOURCES.md)
+  detail: string | null            // The data of the check, e.g. `announced=(13, 0, 2) votes=(12, 0, 3)`
+}
+
+type OdsSource = {
+  symbol: string                   // ODS form: `S/PV.9908(Resumption1)`
+  available: boolean               // The PDF is published
+  status: "downloaded" | "missing" | "error" // Result of the last download (new)
+  n_pages?: number                 // new
+  text_sha256?: string             // Hash of the PDF text (new)
+  provisional?: boolean            // Page 1 says "provisional" (new)
+  downloaded_at?: Date             // new
+  checked_at?: Date                // Last time the PDF was compared with ODS (new)
+  error?: string                   // The HTTP error when status = error (new)
+}
+
+type Sources = {
+  ods: OdsSource
+  catalogue: CatalogueSource
+}
+```
+
+**`vote_events`**: One vote taken in a meeting: a draft, an amendment or a procedural motion.
+
+```tsx
+type VoteEvent = {
+  _id: string                      // `S/PV.9866#v2`: meeting + order of the vote
+  source_dataset: "SC"
+  body: "SC"
+  session: null
+  meeting: string                  // -> meetings._id
+  seq: number                      // Order of the vote in the meeting (1-based)
+  date: Date
+  event_type: "draft" | "amendment" | "procedural" | "other" // other = the record parser could not tell (none in years 80–81)
+  draft: string | null             // Symbol put to the vote
+  amended_draft: string | null     // Amendment: the draft it changes
+  resolution: string | null        // -> resolutions.resolution, if adopted
+  undl_id: string | null           // Catalogue voting record (B23)
+  outcome: "adopted" | "failed" | "vetoed"
+  title: string | null             // SC dataset `description` of the draft (239 $a)
+  agenda_title: string | null      // SC dataset `agenda` (991 $c)
+  modality: "Vote, recorded" | "Vote, non-recorded" | "Without a vote" // The GA job's values (schema.sql)
+  vote_note: string | null         // Catalogue text only (996 $a or the draft's 515 $a)
+  total_yes: number | null         // Null when no vote was taken (also for the other totals)
+  total_no: number | null
+  total_abstentions: number | null
+  total_non_voting: number | null
+  total_ms: number | null
+  votes: Record<ISO3, Vote>        // Council member -> vote
+  vote_source: "catalogue" | "record" // catalogue = voting data (B23); record = roll call in the PDF
+  merge: EventMerge                // Which source gave `votes`, `outcome`, `event_type` and `resolution` (new)
+  vetoed_by: ISO3[]                // Permanent members that voted no on a vetoed text
+  cluster: string                  // `S/PV.9866#c1`: votes with no speaker in between
+  position: Position               // President's call to vote … announced result
+  before_announced: boolean        // The President announced "statements before the voting"
+  issues: Issue[]
+  evidence: EventEvidence
+  derived?: EventDerived
+  source_updated_at: Date | null   // MARC `updated` of the voting record; null without one
+  inserted_at?: Date
+}
+
+type EventDerived = {
+  sponsors?: Sponsor[]
+  sponsors_from?: Date             // MARC `updated` of the draft record the sponsors come from
+}
+
+type EventEvidence = {
+  record_event_type: "draft" | "amendment" | "procedural" | "other" // The type the record parser found
+  announced: number[] | null       // [yes, no, abstentions] as the President announced them
+  roll_call: RollCallList[]        // The roll call of the record
+}
+
+type EventMerge = {
+  votes: MergeStatus | null        // Rule: the source whose totals equal the President's announced result wins (`matches_announced`); both or neither: `unresolved`
+  outcome: MergeStatus             // Rule: the record wins, because the President announces the result (`president_announced`; `under_9_votes`: the catalogue also marks a veto when the draft had fewer than 9 votes in favour, S/2026/870)
+  event_type: MergeStatus          // Rule: the catalogue wins (`catalogue_title`: its 245 $a title)
+  resolution: MergeStatus | null   // No rule: two different numbers are `unresolved`
+}
+
+type Position = {
+  page: number                     // PDF page of the first paragraph (1-based)
+  paragraph: number                // First paragraph (`meeting_paragraphs.para`)
+  last_paragraph: number           // Last paragraph
+}
+
+type RollCallList = {
+  label: string                    // The label in lower case: `in favour`, `against`, `abstaining`, …
+  names: string[]                  // Country names as printed, in order
+}
+
+type Sponsor = {
+  sponsor: string | null           // Name as catalogued (710 $a)
+  country_code: ISO3 | null
+  sponsor_type: "state" | "observer" | "un_body" | "group" | null
+  sponsor_kind: "original" | "additional" | null
+  source_field: "710" | "710_add" | "515" | "500" | "245c" | null
+  draft_symbol: string | null
+  draft_undl_id: string | null
+  link_method: "forward" | "reverse" | null
+  note: string | null
+}
+```
+
+**`statements`**: One speaker turn, a run of the President's remarks, or the President's national statement, with its sentences.
+
+```tsx
+type Statement = {
+  _id: string                      // `S/PV.9866#s7`
+  source_dataset: "SC"
+  body: "SC"
+  session: null
+  meeting: string                  // -> meetings._id
+  date: Date
+  seq: number
+  speaker: Speaker
+  agenda_item: string | null       // Last heading above the turn
+  speech_type: null                // The SC record does not label the speech type
+  position: Position
+  source: "ods"
+  provisional: boolean | null      // Copy of the record flag
+  record_sha256: string | null     // = meetings.sources.ods.text_sha256
+  text_sha256: string              // Hash of the statement text (paragraphs joined by a blank line, label included)
+  splitter_version: string         // The sentences are valid for this version only
+  n_words: number                  // Words in the sentences
+  sentences: Sentence[]
+  issues: Issue[]                  // new
+  derived?: StatementDerived
+  inserted_at?: Date
+}
+
+type Link = {
+  symbol: string | null            // Draft put to the vote
+  kind: "draft" | "resolution"
+  resolution: string | null
+  vote_event_id: string            // -> vote_events._id (new)
+  timing: "before_vote" | "after_vote" // new
+  scope: "single" | "cluster"      // cluster = the block covers several votes (new)
+  method: "vote_adjacent"          // The statement is in the block before or after the vote
+  score: number | null             // Null for rule-based links
+}
+
+type ReasonRun = {
+  run: string                      // `A25-e20-s3`
+  split: "train" | "dev" | "test"  // The split of the frozen table the statement is in (new)
+  model: string
+  threshold: number
+  splitter_version: string
+  text_sha256: string              // Statement text that was scored
+  scored_at: Date
+}
+
+type Sentence = {
+  text: string                     // As cut by splitter.py
+  para: number                     // Paragraph index after the splitter joins broken paragraphs
+  formula?: boolean                // "I thank …"
+  mentions?: string[]              // Draft or resolution symbols named in the sentence (links.py)
+  stated_votes?: StatedVote[]      // positions.py
+  reason_score?: number            // Reason model; run in derived.reason_run
+}
+
+type Speaker = {
+  name: string                     // As printed: "The President", "Mr. Bonnafont" (new)
+  label: string | null             // Text before the first sentence: "Mr. Fu Cong (China) (spoke in Chinese):" (new)
+  affiliation: ISO3 | null         // States (and observer States) only
+  entity: string | null            // Non-states: "European Union"
+  affiliation_as_printed: string | null // For the review of sc_country_names (new)
+  affiliation_source: "heading" | "cover" | "floor" | "national_statement" | null // Where the country comes from: the speaker heading "(France)", the cover page (same surname), the President's words before the speaker ("the representative of Egypt"), or the President's own national statement (new)
+  role: "member_state" | "observer" | "chair" | "secretariat" | "briefer"
+  national_capacity: boolean       // The President speaks for their own country (new)
+  function: string | null
+  on_behalf_of: string | null      // The group the speaker may speak for (a guess, listed as issue `group_tag`)
+  on_behalf_of_source: "text" | "index" | null // new
+  spoke_in: string | null          // Language name: "Korean"
+  spoke_in_note: string | null     // "English text provided by the delegation" (new)
+}
+
+type StatedVote = {
+  vote_event_id: string            // -> vote_events._id
+  vote: "Y" | "N" | "A" | "not_Y"  // not_Y = against or abstained
+  intended: boolean                // Future form, before the vote
+  ambiguous: boolean               // About one of several amendments, not clear which
+}
+
+type StatementDerived = {
+  links?: Link[]
+  links_at?: Date
+  stated_votes_at?: Date           // When sentences[].stated_votes was written
+  reason_run?: ReasonRun
+}
+```
+
+**`resolutions`**: SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
+
+```tsx
+type Resolution = {
+  _id: string                      // UNDL record id of the voting data
+  source_dataset: "SC"
+  resolution: string
+  title: string | null             // SC dataset `description` (245 $a)
+  title_md5: string | null
+  date: Date
+  session: null
+  session_label: null
+  modality: "Vote, recorded" | "Vote, non-recorded" | "Without a vote"
+  meeting: string | null
+  draft: string | null
+  committee_report: null
+  amended_draft: null
+  related_documents: null
+  agenda_title: string | null      // SC dataset `agenda` (991 $c)
+  subjects: null                   // Not filled until the 650 terms are checked
+  subject_strings: null
+  vote_note: string | null
+  total_yes: number | null
+  total_no: number | null
+  total_abstentions: number | null
+  total_non_voting: number | null
+  total_ms: number | null          // The totals of the vote event if there is one (they can differ from the catalogue's 996 when the record wins, see `vote_events.merge`); else the catalogue's 996
+  votes?: Record<ISO3, Vote>       // Missing when a vote event holds the votes (D4)
+  vote_event_id: string | null     // -> vote_events._id (new)
+  issues: Issue[]                  // `no_vote_event`: the meeting record is not parsed (count.py) (new)
+  source_updated_at: Date
+  inserted_at?: Date
+}
+```
 
 ### `meetings`
 
@@ -138,7 +450,7 @@ The English PDF on documents.un.org (ODS). The PDF fields are missing until down
 | `status` | `"downloaded" \| "missing" \| "error"` | New. Result of the last download. |
 | `n_pages?` | `number` | New. |
 | `text_sha256?` | `string` | New. Hash of the PDF text. A new hash = a corrected record: replace its statements. |
-| `provisional?` | `boolean` | New. Page-1 header says "provisional". True for 499 of 502. Do not show to users. |
+| `provisional?` | `boolean` | New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). Do not show to users. |
 | `downloaded_at?` | `Date` | New. |
 | `checked_at?` | `Date` | New. Last time the PDF was compared with ODS. |
 | `error?` | `string` | New. The HTTP error when status = error. |
@@ -182,11 +494,13 @@ One vote taken in a meeting: a draft, an amendment or a procedural motion. Colle
 | `total_ms` | `number \| null` |  |
 | `votes` | `Record<ISO3, "Y" \| "N" \| "A" \| "X">` | Council member -> vote. |
 | `vote_source` | `"catalogue" \| "record"` | catalogue = voting data (B23); record = roll call in the PDF. |
+| `merge` | `EventMerge` | New. Which source gave `votes`, `outcome`, `event_type` and `resolution`. |
 | `vetoed_by` | `ISO3[]` | Permanent members that voted no on a vetoed text. |
 | `cluster` | `string` | `S/PV.9866#c1`: votes with no speaker in between. |
 | `position` | `Position` | President's call to vote … announced result. |
 | `before_announced` | `boolean` | The President announced "statements before the voting". |
 | `issues` | `Issue[]` |  |
+| `evidence` | `EventEvidence` |  |
 | `derived?` | `EventDerived` |  |
 | `source_updated_at` | `Date \| null` | MARC `updated` of the voting record; null without one. |
 | `inserted_at?` | `Date` |  |
@@ -198,6 +512,27 @@ One vote taken in a meeting: a draft, an amendment or a procedural motion. Colle
 | `sponsors?` | `Sponsor[]` |  |
 | `sponsors_from?` | `Date` | MARC `updated` of the draft record the sponsors come from. |
 
+#### `EventEvidence`
+
+What the record printed, kept so that `sc.check` can compare it again with the stored values without the parser. New. Written by count.py, read only by checks.
+
+| Field | Type | Description |
+|---|---|---|
+| `record_event_type` | `"draft" \| "amendment" \| "procedural" \| "other"` | The type the record parser found. `event_type` takes the catalogue's type if it has one. |
+| `announced` | `number[] \| null` | [yes, no, abstentions] as the President announced them. Null when the record gives none. |
+| `roll_call` | `RollCallList[]` | The roll call of the record. Kept also when the catalogue votes are stored in `votes`. |
+
+#### `EventMerge`
+
+How count.py chose the value of each field that both the catalogue and the record (PDF) can give. New. Null: neither source gives a value. The statuses: FIELD_DICTIONARY.md section 0, "Merge status". A status `*_wins` or `unresolved` adds an issue `<field>_differ(s)` on the event, with the detail `kept=record|catalogue rule=… record=… catalogue=…`.
+
+| Field | Type | Description |
+|---|---|---|
+| `votes` | `"same" \| "catalogue_only" \| "record_only" \| "record_wins" \| "catalogue_wins" \| "unresolved" \| null` | Rule: the source whose totals equal the President's announced result wins (`matches_announced`); both or neither: `unresolved`. The totals and `vetoed_by` are counted from the votes that are kept. |
+| `outcome` | `"same" \| "catalogue_only" \| "record_only" \| "record_wins" \| "catalogue_wins" \| "unresolved"` | Rule: the record wins, because the President announces the result (`president_announced`; `under_9_votes`: the catalogue also marks a veto when the draft had fewer than 9 votes in favour, S/2026/870). Only the catalogue's veto marker (089 $a) is compared. |
+| `event_type` | `"same" \| "catalogue_only" \| "record_only" \| "record_wins" \| "catalogue_wins" \| "unresolved"` | Rule: the catalogue wins (`catalogue_title`: its 245 $a title). |
+| `resolution` | `"same" \| "catalogue_only" \| "record_only" \| "record_wins" \| "catalogue_wins" \| "unresolved" \| null` | No rule: two different numbers are `unresolved`. |
+
 #### `Position`
 
 A place in the meeting record (Janic: `{ page, paragraph }`).
@@ -207,6 +542,15 @@ A place in the meeting record (Janic: `{ page, paragraph }`).
 | `page` | `number` | PDF page of the first paragraph (1-based). |
 | `paragraph` | `number` | First paragraph (`meeting_paragraphs.para`). |
 | `last_paragraph` | `number` | Last paragraph. New. |
+
+#### `RollCallList`
+
+One list of the roll call, as printed.
+
+| Field | Type | Description |
+|---|---|---|
+| `label` | `string` | The label in lower case: `in favour`, `against`, `abstaining`, … |
+| `names` | `string[]` | Country names as printed, in order. Empty for "None". |
 
 #### `Sponsor`
 
@@ -305,7 +649,7 @@ Array index = k; sentence_id = `<statement _id>:<k>`.
 | `affiliation` | `ISO3 \| null` | States (and observer States) only. |
 | `entity` | `string \| null` | Non-states: "European Union". |
 | `affiliation_as_printed` | `string \| null` | New. For the review of sc_country_names. |
-| `affiliation_source` | `"heading" \| "cover" \| "national_statement" \| null` | New. |
+| `affiliation_source` | `"heading" \| "cover" \| "floor" \| "national_statement" \| null` | New. Where the country comes from: the speaker heading "(France)", the cover page (same surname), the President's words before the speaker ("the representative of Egypt"), or the President's own national statement. |
 | `role` | `"member_state" \| "observer" \| "chair" \| "secretariat" \| "briefer"` |  |
 | `national_capacity` | `boolean` | New. The President speaks for their own country. |
 | `function` | `string \| null` |  |
@@ -357,14 +701,14 @@ SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
 | `amended_draft` | `null` |  |
 | `related_documents` | `null` |  |
 | `agenda_title` | `string \| null` | SC dataset `agenda` (991 $c). Replaces the reserved SC field `agenda`. |
-| `subjects` | `null` | Not filled until the 650 terms are checked (PIPELINE_CONSOLIDATION.md section 8). |
+| `subjects` | `null` | Not filled until the 650 terms are checked. |
 | `subject_strings` | `null` |  |
 | `vote_note` | `string \| null` |  |
 | `total_yes` | `number \| null` |  |
 | `total_no` | `number \| null` |  |
 | `total_abstentions` | `number \| null` |  |
 | `total_non_voting` | `number \| null` |  |
-| `total_ms` | `number \| null` |  |
+| `total_ms` | `number \| null` | The totals of the vote event if there is one (they can differ from the catalogue's 996 when the record wins, see `vote_events.merge`); else the catalogue's 996. |
 | `votes?` | `Record<ISO3, "Y" \| "N" \| "A" \| "X">` | Missing when a vote event holds the votes (D4). Present only when no record was parsed. |
 | `vote_event_id` | `string \| null` | New. -> vote_events._id |
 | `issues` | `Issue[]` | New. `no_vote_event`: the meeting record is not parsed (count.py). |
@@ -381,6 +725,10 @@ SC rows of Janic's `resolutions` collection, from catalogue voting data (B23).
 type MeetingPages = {
   _id: string                  // symbol
   pages: string[]              // text of each PDF page, in order
+  margin: {                    // the blocks in the header/footer zone, for sc.check
+    dropped: number            // blocks dropped as running header, footer or page number
+    kept: { page: number, y0: number, text: string }[]   // blocks in the zone kept as body text
+  }
 }
 ```
 
@@ -405,6 +753,8 @@ type Paragraph = {
 
 Names as in the Library's SC voting dataset and MARC (rule T1); `_id` is the record's `undl_id`.
 `date` stays text as the source gives it; `updated` (the MARC record's `updated`) is a Date.
+Each row of the three `sc_catalog_*` caches also has `council_year` (80 = 2025): the year of the
+search that found it. A run of `catalog.py` for some years replaces only the rows of those years.
 
 ### `sc_catalog_drafts` (B02)
 
@@ -413,7 +763,7 @@ type CatalogDraft = {
   _id: string                  // undl_id
   draft: string                // "S/2025/112" (191$a)
   date: string                 // 269$a
-  event_type: "draft" | "amendment"   // 245$a. 79 / 5
+  event_type: "draft" | "amendment"   // 245$a. 80 / 5
   amended_draft: string | null // for an amendment: the draft it changes
   description: string | null   // 239$a: "Draft resolution [on …]". Null for amendments
   sponsors: string[]           // 710$a, country names as the library writes them. Empty for 3
@@ -458,7 +808,7 @@ type CatalogSpeech = {
   date: string
   speaker: string              // "Abdelkhalek, Osama Mahmoud"
   affiliation: string          // "Egypt"
-  on_behalf: string | null     // "Group of Arab States". Set for 210 of 8,401
+  on_behalf: string | null     // "Group of Arab States". Set for 213 of 8,653
   agendas: string[]            // "S/80 [50] PALESTINE QUESTION": the meeting's agenda items
 }
 ```
@@ -534,7 +884,7 @@ One document per sentence and label set (`label_set`: `human_check`, `human_chec
 (0 or 1: the sentence gives a reason), `key`, `statement_no_reason`, `statement_hard`, `note`,
 `annotator`, `source` (`human` or `llm-subagent`), `guideline` (version), `sentences_version`,
 `labelled_at`, `ls_task_id`, `ls_annotation_id`. Agent labels add `run`, `prompt_sha256` and `why`.
-Meaning of the labels: `reason/REASON_GUIDELINE.md`. Access: `labelstudio.save_labels` /
+Access: `labelstudio.save_labels` /
 `load_labels`.
 
 ### `sc_reason_runs`
@@ -546,9 +896,9 @@ the statements (`sentences[].reason_score`, `derived.reason_run`).
 
 ## 6. Things to know
 
-- **A missing PDF gives a short meeting.** The 19 meetings without a PDF have `meeting_type: null`,
+- **A missing PDF gives a short meeting.** The 5 meetings without a PDF have `meeting_type: null`,
   no `members`, no PDF fields under `sources.ods`, `agenda_items: []` and `n_statements: 0`.
-- **`provisional` does not separate good from bad records.** It is true for 499 of 502 meetings.
+- **`provisional` does not separate good from bad records.** It is true for 513 of 516 meetings.
   Use `text_sha256` to see a correction. Do not show it to users.
 - **`sc_catalog_votes.draft` can name another draft** than the one voted. Join by `_id` or
   `resolution`.
@@ -556,5 +906,8 @@ the statements (`sentences[].reason_score`, `derived.reason_run`).
 - **The statement text is stored once, as `sentences`.** Join the sentences with a space to show
   the text; `para` tells where a paragraph starts. A new `text_sha256` or `splitter_version` replaces
   the statement, which clears `stated_votes`, `reason_score` and `derived`.
-- **Two resolutions keep their own `votes`** (S/RES/2835(2026), S/RES/2838(2026)): their meeting
-  records are missing, so there is no vote event (decision D4 is open).
+- **A resolution without a vote event keeps its own `votes`** (now one: S/RES/2839(2026), meeting
+  S/PV.10280 not yet fetched). Decision D4 is open.
+- **A communiqué is a private meeting.** `fetch.py` reads the type from page 1 of the PDF.
+- **`vote_events.evidence` keeps what the record printed** (roll call, announced counts, the
+  parser's vote type), also when `votes` comes from the catalogue. `sc.check` compares them.

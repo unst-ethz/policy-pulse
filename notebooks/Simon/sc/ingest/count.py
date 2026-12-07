@@ -34,6 +34,7 @@ from sc.db import (
     RESOLUTIONS,
     VOTE_EVENTS,
     db,
+    job_done,
     save,
 )
 from sc.ingest.countries import CountryTable, same_country
@@ -58,15 +59,48 @@ def by(rows: list[dict], key) -> dict:
     return out
 
 
+# Merge status of a field that both sources can give (schema.MergeStatus, SOURCES.md).
+SAME, CAT_ONLY, REC_ONLY = "same", "catalogue_only", "record_only"
+REC_WINS, CAT_WINS, UNRESOLVED = "record_wins", "catalogue_wins", "unresolved"
+
+
+def status_of(catalogue, record) -> str | None:
+    """Returns the merge status when no rule is needed: one source only, or the same value.
+    Null: neither source gives a value. Else UNRESOLVED (the caller applies its rule)."""
+    if catalogue in (None, {}) and record in (None, {}):
+        return None
+    if record in (None, {}):
+        return CAT_ONLY
+    if catalogue in (None, {}):
+        return REC_ONLY
+    return SAME if catalogue == record else UNRESOLVED
+
+
+def differ_flag(code: str, status: str, rule: str, record, catalogue, more: str = "") -> str:
+    """Returns the flag of a disagreement: 'code kept=… rule=… record=… catalogue=…'."""
+    kept = "record" if status == REC_WINS else "catalogue"
+    return f"{code} kept={kept} rule={rule} record={record} catalogue={catalogue}{more}"
+
+
+def tally(votes: dict[str, str]) -> tuple[int, int, int]:
+    """Returns (yes, no, abstentions) of ISO3 -> vote."""
+    c = Counter(votes.values())
+    return c["Y"], c["N"], c["A"]
+
+
+def fmt(t: tuple | None) -> str:
+    return "-".join(map(str, t)) if t else "none"
+
+
 def _votes(
     ev: dict, members: list[str], cv: dict | None, names: CountryTable, flags: list
-) -> tuple[dict[str, str], str]:
-    """Returns the votes of an event (ISO3 -> vote) and their source.
+) -> tuple[dict[str, str], str, str | None]:
+    """Returns the votes of an event (ISO3 -> vote), their source and their merge status.
 
-    The catalogue's voting data if it exists, else the roll call of the record (a member on the
-    cover page but in no list did not vote: X). When the two differ and the roll call gives the
-    result the President announced, the roll call wins: the catalogue's country votes can be wrong
-    (resolution 2838 (2026): all 15 "Y", but its own totals and the record say 13-0-2).
+    Rule when both differ: the source whose totals are the result the President announced wins.
+    If both or neither give it, the catalogue stays (`unresolved`). The catalogue's country votes
+    can be wrong (resolution 2838 (2026): all 15 "Y", but its own totals and the record say
+    13-0-2). A member on the cover page but in no list of the roll call did not vote: X.
     """
     record = {}
     for label, voters in ev["lists"].items():
@@ -79,37 +113,74 @@ def _votes(
                 flags.append(f"voter_without_code {name}")
     if ev["lists"]:
         record |= {c: "X" for c in map(names.iso, members) if c and c not in record}
-    if not cv:
-        return record, "record"
-    catalogue = {v["ms_code"]: v["ms_vote"] for v in cv["votes"]}
-    if catalogue == record:
-        return catalogue, "catalogue"
-    flags.append("record_roll_call_differs_from_catalogue")
-    tally = Counter(record.values())
-    if record and ev["announced"] == (tally["Y"], tally["N"], tally["A"]):
-        # An error in the library's data: logged with its own code in the flagged list.
-        wrong = Counter(catalogue.values())
-        flags.append(
-            f"catalogue_votes_wrong undl_id={cv['_id']} catalogue="
-            f"{wrong['Y']}-{wrong['N']}-{wrong['A']} record={tally['Y']}-{tally['N']}-{tally['A']}"
+    catalogue = {v["ms_code"]: v["ms_vote"] for v in cv["votes"]} if cv else {}
+    status = status_of(catalogue, record)
+    if status == REC_ONLY or (status is None and not cv):
+        return record, "record", status
+    if status != UNRESOLVED:
+        return catalogue, "catalogue", status
+    announced = tuple(ev["announced"]) if ev["announced"] else None
+    rec_ok, cat_ok = announced == tally(record), announced == tally(catalogue)
+    if rec_ok != cat_ok:
+        status, rule = (REC_WINS if rec_ok else CAT_WINS), "matches_announced"
+    else:
+        rule = "both_match_announced" if rec_ok else "none_matches_announced"
+    countries = ",".join(
+        sorted(c for c in record.keys() | catalogue.keys() if record.get(c) != catalogue.get(c))
+    )
+    flags.append(
+        differ_flag(
+            "votes_differ", status, rule, fmt(tally(record)), fmt(tally(catalogue)),
+            f" announced={fmt(announced)} countries={countries}",
         )
-        return record, "record"
-    return catalogue, "catalogue"
+    )  # fmt: skip
+    return (record, "record", status) if status == REC_WINS else (catalogue, "catalogue", status)
 
 
-def _check_outcome(ev: dict, cat: dict | None, totals: tuple, flags: list) -> None:
-    """Adds a flag for every disagreement between the record and the catalogue."""
-    if cat and cat["resolution"] != ev["resolution"]:
-        flags.append(f"resolution_differs record={ev['resolution']} catalogue={cat['resolution']}")
-    if cat and cat["vetoed"] != (ev["outcome"] == "vetoed"):
-        # The catalogue marks any draft with a permanent member's "no" as vetoed, also when it had
-        # fewer than 9 votes in favour and failed anyway (S/2026/870). The record's outcome stands.
-        under_9 = cat["vetoed"] and ev["outcome"] == "failed" and totals[0] < 9
-        flags.append(
-            "catalogue_veto_but_under_9_votes" if under_9 else "veto_disagrees_with_catalogue"
+def _outcome(ev: dict, cat: dict | None, totals: tuple, flags: list) -> str:
+    """Returns the merge status of `outcome`. Only the catalogue's veto marker can be compared.
+    Rule: the record wins (the President announces the result). The catalogue marks any draft
+    with a permanent member's "no" as vetoed, also when it had fewer than 9 votes in favour and
+    failed anyway (S/2026/870, PECULIARITIES 1.7): rule `under_9_votes`."""
+    if not cat:
+        return REC_ONLY
+    if cat["vetoed"] == (ev["outcome"] == "vetoed"):
+        return SAME
+    under_9 = cat["vetoed"] and ev["outcome"] == "failed" and totals[0] < 9
+    flags.append(
+        differ_flag(
+            "outcome_differs", REC_WINS, "under_9_votes" if under_9 else "president_announced",
+            ev["outcome"], "vetoed" if cat["vetoed"] else "not_vetoed",
         )
-    if ev["event_type"] in ("draft", "amendment") and not cat:
-        flags.append("draft_not_in_catalogue")
+    )  # fmt: skip
+    return REC_WINS
+
+
+def _event_type(ev: dict, cat: dict | None, flags: list) -> tuple[str, str]:
+    """Returns `event_type` and its merge status. Rule: the catalogue wins (its 245 title says
+    "Amendment to the draft resolution …"); a symbol it does not know keeps the record's type."""
+    if not cat:
+        if ev["event_type"] in ("draft", "amendment"):
+            flags.append("draft_not_in_catalogue")
+        return ev["event_type"], REC_ONLY
+    if cat["event_type"] == ev["event_type"]:
+        return ev["event_type"], SAME
+    flags.append(
+        differ_flag("event_type_differs", CAT_WINS, "catalogue_title", ev["event_type"],
+                    cat["event_type"])
+    )  # fmt: skip
+    return cat["event_type"], CAT_WINS
+
+
+def _resolution(ev: dict, cat: dict | None, flags: list) -> tuple[str | None, str | None]:
+    """Returns `resolution` and its merge status. No rule: the catalogue's link can be wrong
+    (resolution 2783) and so can the parser. Two different numbers stay `unresolved` with the
+    catalogue's number."""
+    catalogue, record = (cat or {}).get("resolution"), ev["resolution"]
+    status = status_of(catalogue, record)
+    if status == UNRESOLVED:
+        flags.append(differ_flag("resolution_differs", UNRESOLVED, "none", record, catalogue))
+    return catalogue or record, status
 
 
 def issue(flag: str) -> dict:
@@ -146,18 +217,25 @@ def merge_event(
         The vote_events document and the counts for the report (not stored: computed on read).
     """
     flags = list(ev["flags"])
-    cat = drafts.get(ev["draft"])  # catalogue draft or amendment, if the symbol is known
-    cv = votes.get(ev["draft"])  # catalogue voting data of this draft at this meeting
+    # Catalogue draft or amendment, and its voting data at this meeting, if the symbol is known.
+    # No symbol (some procedural votes): no catalogue entry. A voting record without a draft link
+    # must not attach to such a vote.
+    cat = drafts.get(ev["draft"]) if ev["draft"] else None
+    cv = votes.get(ev["draft"]) if ev["draft"] else None
 
-    votes, vote_source = _votes(ev, members, cv, names, flags)
-    tally = Counter(votes.values())
-    totals = (tally["Y"], tally["N"], tally["A"])
+    votes, vote_source, votes_status = _votes(ev, members, cv, names, flags)
+    totals = tally(votes)
     if ev["announced"] and ev["announced"] != totals:
         flags.append(f"totals_mismatch announced={ev['announced']} votes={totals}")
     if votes and len(votes) != 15:
         flags.append(f"voter_count {len(votes)}")
 
-    _check_outcome(ev, cat, totals, flags)
+    merge = {
+        "votes": votes_status,
+        "outcome": _outcome(ev, cat, totals, flags),
+    }
+    event_type, merge["event_type"] = _event_type(ev, cat, flags)
+    resolution, merge["resolution"] = _resolution(ev, cat, flags)
     vetoed_by = sorted(c for c, v in votes.items() if v == "N" and c in PERMANENT_MEMBERS)
     if ev["outcome"] == "vetoed" and not vetoed_by:
         flags.append("veto_without_permanent_no")
@@ -174,10 +252,10 @@ def merge_event(
         "meeting": symbol,
         "seq": ev["seq"],
         "date": meeting["date"],
-        "event_type": cat["event_type"] if cat else ev["event_type"],
+        "event_type": event_type,
         "draft": ev["draft"],
         "amended_draft": (cat or {}).get("amended_draft"),
-        "resolution": (cat or {}).get("resolution") or ev["resolution"],
+        "resolution": resolution,
         "undl_id": cv["_id"] if cv else None,  # catalogue voting record, as in the library
         "outcome": ev["outcome"],
         "title": (cat or {}).get("description"),
@@ -187,10 +265,11 @@ def merge_event(
         "total_yes": totals[0] if votes else None,
         "total_no": totals[1] if votes else None,
         "total_abstentions": totals[2] if votes else None,
-        "total_non_voting": tally["X"] if votes else None,
+        "total_non_voting": Counter(votes.values())["X"] if votes else None,
         "total_ms": len(votes) or None,
         "votes": votes,
         "vote_source": vote_source,
+        "merge": merge,
         "vetoed_by": vetoed_by if ev["outcome"] == "vetoed" else [],
         "cluster": f"{symbol}#c{ev['cluster'] + 1}",
         "position": {
@@ -200,6 +279,11 @@ def merge_event(
         },  # fmt: skip
         "before_announced": bool(before) and ev["before_announced"],
         "issues": [issue(f) for f in flags],
+        "evidence": {
+            "record_event_type": ev["event_type"],
+            "announced": list(ev["announced"]) if ev["announced"] else None,
+            "roll_call": [{"label": k, "names": v} for k, v in ev["lists"].items()],
+        },
     }
     if cat and cat["sponsors"]:
         doc["derived"] = {"sponsors": sponsors(cat), "sponsors_from": cat["updated"]}
@@ -229,10 +313,12 @@ def resolution_docs(cat_votes: list[dict], drafts: list[dict], events: list[dict
     """Returns the SC rows of `resolutions`: one per catalogue voting record of a resolution.
 
     The votes stay in vote_events (one source, D4). A resolution whose meeting record has not been
-    parsed has no vote event, so it keeps its own `votes`.
+    parsed has no vote event, so it keeps its own `votes`. The totals are the vote event's (the
+    record can win over the catalogue, `vote_events.merge`), else the catalogue's 996.
     """
     draft_of = {d["resolution"]: d["draft"] for d in drafts if d["resolution"]}
-    event_of = {e["undl_id"]: e["_id"] for e in events if e["undl_id"]}
+    event_doc = {e["undl_id"]: e for e in events if e["undl_id"]}
+    event_of = {k: e["_id"] for k, e in event_doc.items()}
     at = now()
     out = []
     for v in cat_votes:
@@ -261,7 +347,7 @@ def resolution_docs(cat_votes: list[dict], drafts: list[dict], events: list[dict
             "subject_strings": None,
             "vote_note": v["vote_note"],
             **{
-                k: v[k]
+                k: event_doc.get(v["_id"], v)[k]
                 for k in (
                     "total_yes",
                     "total_no",
@@ -328,6 +414,7 @@ def count_meeting(
     # to S/2025/435, the ICJ draft). The resolution is safer: draft record -> resolution.
     draft_of = {d["resolution"]: d["draft"] for d in drafts if d["resolution"]}
     by_vote = {draft_of.get(v["resolution"], v["draft"]): v for v in votes}
+    by_vote.pop(None, None)  # a voting record with no draft link matches no vote
 
     events, stats = [], []
     for seq, ev in enumerate(record["events"], 1):
@@ -396,6 +483,7 @@ def main() -> None:
           f"{len(resolutions)} resolutions "
           f"({sum('votes' in r for r in resolutions)} without a vote event)")  # fmt: skip
     print(f"-> {COUNT_REPORT}")
+    job_done("count", vote_events=len(events), resolutions=len(resolutions))
 
 
 def table(header: list[str], rows: list[list]) -> list[str]:

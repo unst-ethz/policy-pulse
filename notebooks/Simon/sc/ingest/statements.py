@@ -30,7 +30,15 @@ from collections import Counter, defaultdict
 from pymongo import UpdateOne
 
 from sc.common import now, statement_id
-from sc.db import CATALOG_SPEECHES, MEETINGS, STATEMENTS, db, save
+from sc.db import (
+    CATALOG_SPEECHES,
+    MEETINGS,
+    STATEMENTS,
+    db,
+    guard_delete,
+    job_done,
+    save,
+)
 from sc.ingest.countries import CountryTable, same_country
 from sc.ingest.record import load_records
 from sc.splitter import SPLITTER_VERSION, body_start, split_sentences
@@ -95,12 +103,13 @@ def spoke_in_parts(spoke_in: str | None) -> tuple[str | None, str | None]:
     return lang.strip(), note.strip() or None
 
 
-def speaker_role(role: str, printed: str | None, kind: str) -> str:
+def speaker_role(role: str, printed: str | None, kind: str, source: str | None = None) -> str:
     """Returns Janic's speaker role for a statement of the record.
 
     presiding -> chair; national -> member_state (with national_capacity). A speaker is a
     member_state or an observer by the kind of its affiliation in sc_country_names; a speaker
-    without a country (UN officials, invited briefers) is a briefer.
+    without a country (UN officials, invited briefers) is a briefer. A name from the President's
+    announcement (source `floor`) that the name table does not know stays a briefer.
     """
     if role == "presiding":
         return "chair"
@@ -108,6 +117,8 @@ def speaker_role(role: str, printed: str | None, kind: str) -> str:
         return "member_state"
     if kind == "observer":
         return "observer"
+    if kind == "unknown" and source == "floor":
+        return "briefer"
     return "member_state" if printed and kind in ("state", "unknown") else "briefer"
 
 
@@ -132,6 +143,8 @@ def statement_doc(s: dict, meeting: dict, speeches: list[dict], turns_of: Counte
     iso, kind = table.iso(printed), table.kind(printed)
     if printed and not iso and kind in ("state", "unknown"):
         issues.append({"code": "affiliation_unmapped", "detail": printed})
+    if source == "floor":  # the heading has no country; the President's announcement names it
+        issues.append({"code": "affiliation_from_floor", "detail": printed})
     if s["role"] == "national" and not printed:  # the cover page named no President's country
         issues.append({"code": "national_without_country", "detail": None})
     if group_index or group_text:
@@ -156,7 +169,7 @@ def statement_doc(s: dict, meeting: dict, speeches: list[dict], turns_of: Counte
             "entity": printed if printed and not iso and kind != "state" else None,
             "affiliation_as_printed": printed,
             "affiliation_source": source.replace(" ", "_") if source else None,
-            "role": speaker_role(s["role"], printed, kind),
+            "role": speaker_role(s["role"], printed, kind, source),
             "national_capacity": s["role"] == "national",
             "function": None,
             "on_behalf_of": group_index or group_text,
@@ -191,6 +204,9 @@ def save_statements(docs: list[dict]) -> int:
     Statements that the records no longer have are deleted.
     """
     stored = {d["_id"]: d for d in db()[STATEMENTS].find({"source_dataset": "SC"}, SENTENCE_KEYS)}
+    ids = {d["_id"] for d in docs}
+    # Stop before any write if many stored statements would go (paragraphs missing, a bad parse).
+    guard_delete(STATEMENTS, len(set(stored) - ids), len(stored))
     same = [d for d in docs if all(stored.get(d["_id"], {}).get(k) == d[k] for k in SENTENCE_KEYS)]
     same_ids = {d["_id"] for d in same}
     save(STATEMENTS, [d for d in docs if d["_id"] not in same_ids], keep=("inserted_at",))
@@ -201,8 +217,7 @@ def save_statements(docs: list[dict]) -> int:
     ]  # fmt: skip
     if ops:
         db()[STATEMENTS].bulk_write(ops, ordered=False)
-    ids = [d["_id"] for d in docs]
-    db()[STATEMENTS].delete_many({"source_dataset": "SC", "_id": {"$nin": ids}})
+    db()[STATEMENTS].delete_many({"source_dataset": "SC", "_id": {"$nin": list(ids)}})
     return len(same)
 
 
@@ -242,6 +257,7 @@ def main() -> None:
     )
     if no_code:
         print(f"Council members without ISO3 in sc_country_names: {dict(no_code)}")
+    job_done("statements", statements=len(docs), meetings=len(meeting_ops))
 
 
 if __name__ == "__main__":

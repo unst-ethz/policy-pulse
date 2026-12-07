@@ -83,9 +83,13 @@ def statement_num(statement_id: str) -> int:
 
 
 def save_labels(label_set: str, rows: list[dict]) -> int:
-    """Writes a label set; it replaces the set's old rows."""
+    """Writes a label set; it replaces the set's old rows.
+
+    It stops if a stored row of the set is not in `rows` (a partial Label Studio export, missing
+    agent files): labels are work that no job can make again. SC_ALLOW_DELETE=1 permits it.
+    """
     docs = [{"_id": f"{label_set}/{r['sentence_id']}", "label_set": label_set, **r} for r in rows]
-    return save(REASON_LABELS, docs, scope={"label_set": label_set})
+    return save(REASON_LABELS, docs, scope={"label_set": label_set}, max_delete=0.0, min_delete=0)
 
 
 def load_labels(label_set: str) -> list[dict]:

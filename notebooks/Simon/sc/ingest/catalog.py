@@ -16,7 +16,8 @@ speech index is read from the brief search result alone.
     uv run python -m sc.ingest.catalog --refresh     # re-download full records already cached
 
 Output: `sc_catalog_drafts`, `sc_catalog_votes`, `sc_catalog_speeches` (see SOURCES.md), `_id` =
-the record's `undl_id`. These are caches of the source: they keep the names of the Library's dataset
+the record's `undl_id`, plus `council_year` (the year of the search; a run replaces only its
+years). These are caches of the source: they keep the names of the Library's dataset
 and of MARC (`ms_code`, `ms_vote`, `permanent_member`, `description`, `agenda`, `updated`).
 """
 
@@ -29,7 +30,15 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 
 from sc.common import natural_key, ods_symbol
-from sc.db import CATALOG_DRAFTS, CATALOG_SPEECHES, CATALOG_VOTES, MARC_RECORDS, db, save
+from sc.db import (
+    CATALOG_DRAFTS,
+    CATALOG_SPEECHES,
+    CATALOG_VOTES,
+    MARC_RECORDS,
+    db,
+    job_done,
+    save,
+)
 from sc.ingest.marc import MARC_BIBS, make_session, marc_search
 
 PAUSE_S = 0.5
@@ -72,8 +81,14 @@ def updated(rec: dict) -> datetime | None:
 
 
 def clean(symbol: str) -> str:
-    """Removes the space in 'S/RES/2774 (2025)' and puts meeting symbols in their ODS form."""
-    return ods_symbol(re.sub(r"\s+(?=\()", "", symbol.strip()))
+    """Removes the space in 'S/RES/2774 (2025)' and puts meeting symbols in their ODS form.
+
+    Also removes a closing bracket too many ('S/PV.10023(Resumption1))' in the speech index).
+    """
+    s = re.sub(r"\s+(?=\()", "", symbol.strip())
+    while s.endswith(")") and s.count(")") > s.count("("):
+        s = s[:-1]
+    return ods_symbol(s)
 
 
 def draft_row(rec: dict) -> dict:
@@ -188,18 +203,26 @@ def main() -> None:
             "speeches": marc_search(session, f"089__b:B22 AND 791__b:S/ AND 791__c:{y}"),
         }
         print(f"year {y}: " + ", ".join(f"{len(v)} {k}" for k, v in found.items()))
+        year = {"council_year": y}  # the year of the search, so a run replaces its years only
         drafts += [
-            draft_row(full_record(session, str(b["_id"]), args.refresh)) for b in found["drafts"]
+            {**draft_row(full_record(session, str(b["_id"]), args.refresh)), **year}
+            for b in found["drafts"]
         ]
         votes += [
-            vote_row(full_record(session, str(b["_id"]), args.refresh)) for b in found["votes"]
+            {**vote_row(full_record(session, str(b["_id"]), args.refresh)), **year}
+            for b in found["votes"]
         ]
-        speeches += [speech_row(b) for b in found["speeches"]]
-    save(CATALOG_DRAFTS, sorted(drafts, key=lambda r: natural_key(r["draft"])), scope={})
-    save(CATALOG_VOTES, sorted(votes, key=lambda r: (r["date"] or "", r["_id"])), scope={})
+        speeches += [{**speech_row(b), **year} for b in found["speeches"]]
+    # Rows of the searched years that the catalogue no longer lists are deleted; other years stay.
+    # save() stops if that would delete many rows (an empty or failed search).
+    scope = {"council_year": {"$in": args.years}}
+    save(CATALOG_DRAFTS, sorted(drafts, key=lambda r: natural_key(r["draft"])), scope=scope)
+    save(CATALOG_VOTES, sorted(votes, key=lambda r: (r["date"] or "", r["_id"])), scope=scope)
     speeches.sort(key=lambda r: (natural_key(r["meeting"]), r["speaker"]))
-    save(CATALOG_SPEECHES, speeches, scope={})
+    save(CATALOG_SPEECHES, speeches, scope=scope)
     print(f"{len(drafts)} drafts, {len(votes)} voting records, {len(speeches)} speech entries")
+    job_done("catalog", years=args.years, drafts=len(drafts), votes=len(votes),
+             speeches=len(speeches))  # fmt: skip
 
 
 if __name__ == "__main__":

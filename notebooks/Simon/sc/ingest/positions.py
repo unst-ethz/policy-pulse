@@ -25,12 +25,13 @@ positions_review.md.
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter
 
 from pymongo import UpdateOne
 
 from sc.common import POSITIONS_REVIEW, now, resolution_number
-from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db
+from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db, job_done
 
 # What a position verb must be about: "it", or "the/this … draft resolution/resolution/text/…".
 OBJ = (
@@ -60,8 +61,11 @@ POSSESSIVE = {
 }
 BY_VOTING = re.compile(r"\bBy voting (in favou?r|against)\b", re.I)
 # A cue whose direct object is another document: "voted in favour of resolution 2797 (2025)".
+# Also "we abstained during the adoption of resolution 2817 (2026)" (S/PV.10130): the vote is on
+# another text than the event's.
 DIRECT_OBJECT = re.compile(
-    r"^\s*(?:of\s+)?(?:the\s+)?(?:draft\s+)?(?:resolution\s+(\d{4})|(S/\d{4}/\d+))"
+    r"^\s*(?:(?:on|during|in|at|for)\s+(?:the\s+)?(?:adoption|vote|voting)\s+(?:of|on)\s+)?"
+    r"(?:of\s+)?(?:the\s+)?(?:draft\s+)?(?:resolution\s+(\d{4})|(S/\d{4}/\d+))"
 )
 # Words between subject and verb that mean someone else is voting ("colleagues who voted").
 OTHER_ACTOR = (
@@ -282,6 +286,18 @@ def main() -> None:
     }
     rows, ops, at = [], [], now()
     linked = {"source_dataset": "SC", "derived.links": {"$exists": True}}
+    # The links name vote events by position (`#v2`). If count.py ran after links.py, `#v2` can be
+    # another vote now: stop rather than compare a statement with the wrong roll call.
+    stale = [
+        f"{d['_id']} -> {lk['vote_event_id']}"
+        for d in db()[STATEMENTS].find(linked, ["meeting", "derived.links"])
+        for lk in d["derived"]["links"]
+        if (ev := events.get(lk["vote_event_id"])) is None
+        or (ev["draft"], ev["meeting"]) != (lk["symbol"], d["meeting"])
+    ]
+    if stale:
+        sys.exit(f"STOP: {len(stale)} links do not match their vote event (e.g. {stale[:3]}). "
+                 "Run links.py after count.py, then positions.py.")  # fmt: skip
     fields = ["meeting", "speaker", "derived.links", "sentences.text", "sentences.mentions"]
     for st in db()[STATEMENTS].find(linked, fields):
         sp = st["speaker"]
@@ -327,6 +343,7 @@ def main() -> None:
           f"{sum(bool(r['all_cues']) for r in rows)} links, "
           f"{len({r['statement_id'] for r in rows if r['all_cues']})} statements")  # fmt: skip
     print(f"-> {POSITIONS_REVIEW}")
+    job_done("positions", member_links=len(rows))
 
 
 def summary(rows: list[dict]) -> str:

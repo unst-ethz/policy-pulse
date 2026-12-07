@@ -18,13 +18,15 @@ Output:
 from __future__ import annotations
 
 import csv
+import hashlib
 import re
+import sys
 from collections import Counter, defaultdict
 
 from pymongo import UpdateOne
 
 from sc.common import LINKS_REVIEW, docs_url, now, statement_id, vote_event_id
-from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db
+from sc.db import MEETINGS, STATEMENTS, VOTE_EVENTS, clear, db, job_done
 from sc.ingest.record import load_records
 
 REVIEW_FIELDS = [
@@ -120,13 +122,45 @@ def review_rows(st: dict, members: set, block: str, cluster_events: list[dict]) 
     }
 
 
+def stale_ids(symbol: str, record: dict, events: dict, stored_sha: dict) -> list[str]:
+    """Returns the ids whose stored document is not the one this parse gives.
+
+    The ids are positional (`#s7`, `#v2`). If paragraphs.py ran after statements.py or count.py,
+    `#s7` of this parse can be another speaker than the stored `#s7`: a link written by id would
+    then go to the wrong statement.
+    """
+    out = []
+    for s in record["statements"]:
+        sid = statement_id(symbol, s["seq"])
+        if stored_sha.get(sid) != hashlib.sha256(s["text"].encode("utf-8")).hexdigest():
+            out.append(sid)
+    for k, ev in enumerate(record["events"], 1):
+        stored = events.get(vote_event_id(symbol, k))
+        if stored is None or (stored["draft"], stored["position"]["paragraph"]) != (
+            ev["draft"],
+            ev["first_para"],
+        ):
+            out.append(vote_event_id(symbol, k))
+    return out
+
+
 def main() -> None:
     """Writes the links and mentions into the statements, and links_review.csv."""
     events = {e["_id"]: e for e in db()[VOTE_EVENTS].find()}
     members = {m["_id"]: set(m.get("members", [])) for m in db()[MEETINGS].find({}, ["members"])}
+    sc = {"source_dataset": "SC"}
+    stored_sha = {d["_id"]: d["text_sha256"] for d in db()[STATEMENTS].find(sc, ["text_sha256"])}
     links: dict[str, list[tuple[str, dict]]] = {}
+    stale = []
     for meeting, record in load_records():
+        stale += stale_ids(meeting["_id"], record, events, stored_sha)
         links |= meeting_links(meeting["_id"], record, events)
+    if stale:
+        sys.exit(
+            f"STOP: {len(stale)} stored statements or vote events differ from the parsed records "
+            f"(e.g. {stale[:5]}). Run count.py and statements.py after paragraphs.py, then "
+            "links.py."
+        )
 
     at, review, ops = now(), [], []
     fields = ["meeting", "speaker", "position", "sentences.text"]
@@ -147,7 +181,8 @@ def main() -> None:
             ops.append(UpdateOne({"_id": st["_id"]}, {"$set": update}))
 
     clear(["derived.links", "derived.links_at", "sentences.$[].mentions"])
-    db()[STATEMENTS].bulk_write(ops, ordered=False)
+    if ops:
+        db()[STATEMENTS].bulk_write(ops, ordered=False)
     review.sort(key=lambda r: r["draft_vote"] != "yes")  # stable: record order within each part
     with LINKS_REVIEW.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=REVIEW_FIELDS)
@@ -160,6 +195,7 @@ def main() -> None:
         + ", ".join(f"{n} {k}" for k, n in scope.most_common())
     )
     print(f"-> {LINKS_REVIEW}")
+    job_done("links", links=scope.total(), statements=len(links))
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ from torch import nn
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from sc.common import now, rows_sha256
-from sc.db import REASON_RUNS, REASON_VERSIONS, STATEMENTS, clear, db
+from sc.db import REASON_RUNS, REASON_VERSIONS, STATEMENTS, clear, db, job_done
 from sc.reason.data import (
     DEFAULT_LABELS,
     Statement,
@@ -525,14 +525,20 @@ def cmd_predict(args) -> None:
         d["_id"]: d
         for d in db()[STATEMENTS].find(
             {"_id": {"$in": [s.statement_id for s in statements]}},
-            ["text_sha256", "splitter_version"],
+            ["text_sha256", "splitter_version", "sentences.text"],
         )
     }
     at, ops, changed = now(), [], 0
     for s in statements:
         d = stored.get(s.statement_id)
-        if not d or d["text_sha256"] != s.text_sha256[0]:
-            changed += 1  # the statement's text changed since the frozen table: no score
+        # A score goes to sentence k only if sentence k is still the scored sentence. The text hash
+        # alone is not enough: a new splitter keeps the text but moves the sentence indices.
+        if (
+            not d
+            or d["text_sha256"] != s.text_sha256[0]
+            or [x["text"] for x in d["sentences"]] != s.texts
+        ):
+            changed += 1  # the statement or its sentences changed since the frozen table: no score
             continue
         update = {f"sentences.{k}.reason_score": round(float(p), 6)
                   for k, p in enumerate(probs[s.statement_id])}  # fmt: skip
@@ -548,7 +554,8 @@ def cmd_predict(args) -> None:
     if ops:
         db()[STATEMENTS].bulk_write(ops, ordered=False)
     print(f"run {args.run}, {args.split}: scores in {len(ops)} statements"
-          + (f"; {changed} skipped (text changed)" if changed else ""))  # fmt: skip
+          + (f"; {changed} skipped (text or sentences changed)" if changed else ""))  # fmt: skip
+    job_done(f"predict_{args.split}", run=args.run, statements=len(ops), skipped=changed)
 
 
 # --------------------------------------------------------------------------------------- report

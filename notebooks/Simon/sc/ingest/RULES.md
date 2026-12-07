@@ -123,10 +123,10 @@ be tested before the plain failure (3).
 | Check | Flag when it fails |
 |---|---|
 | announced counts = counted votes in the roll call / voting data | `totals_mismatch` |
-| record roll call = catalogue votes, country by country | `record_roll_call_differs_from_catalogue` |
-| announced resolution number = catalogue link | `resolution record=… catalogue=…` |
-| `vetoed` ⇔ catalogue veto marker (089 $a = "Veto") | `veto_disagrees_with_catalogue` |
-| catalogue says veto, but the text had fewer than 9 yes and failed | `catalogue_veto_but_under_9_votes` (record wins; PECULIARITIES 1.7) |
+| record roll call = catalogue votes, country by country | `votes_differ` (SOURCES.md, Merge status) |
+| announced resolution number = catalogue link | `resolution_differs` |
+| `vetoed` ⇔ catalogue veto marker (089 $a = "Veto") | `outcome_differs rule=president_announced` |
+| catalogue says veto, but the text had fewer than 9 yes and failed | `outcome_differs rule=under_9_votes` (record wins; PECULIARITIES 1.7) |
 | `vetoed` has at least one permanent member voting `N` | `veto_without_permanent_no` |
 
 `vetoed_by` = the permanent members that voted `N` on a vetoed text.

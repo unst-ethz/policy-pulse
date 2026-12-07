@@ -149,8 +149,22 @@ def num(s: str | None) -> int:
     return 0 if s is None else int(s) if s.isdigit() else WORD_NUM[s.lower()]
 
 
+# A person on the cover page: "Mr. Bonnafont", "Mrs. Blokar Drobič", "H.E. Ms. …".
+TITLE = re.compile(
+    r"^(?:Mr|Ms|Mrs|Miss|Dr|Sir|Dame|Lord|Lady|Baroness|Baron|H\.\s?E|His|Her|Prince|Princess|"
+    r"Sheikh|Sheikha|Ambassador)\b"
+)
+# A name with dot leaders: "France . . . . .", "United Kingdom … Northern Ireland  . ." (two dots,
+# S/PV.10052).
+LEADERS = re.compile(r"^(.+?)\s*(?:\.\s*){2,}$")
+
+
 def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
     """Reads the cover page.
+
+    Layouts seen in years 80–81: a country with dot leaders, then its representative; a country
+    without dot leaders (S/PV.10068); a country name over two lines; the President's country in
+    brackets, over two lines (S/PV.10101), or without brackets (S/PV.10066).
 
     Returns:
         The Council members as printed, the President's country, and a map from each member to
@@ -158,24 +172,45 @@ def composition(page1: str) -> tuple[list[str], str | None, dict[str, str]]:
     """
     members, president, reps, mode, last, pres_name = [], None, {}, None, None, None
     bracket = None  # the President's country, while it runs over several lines
+    pending = None  # a member name without dot leaders, or the first line of a long name
+
+    def add_member(name: str) -> None:
+        nonlocal last
+        last = name.strip()
+        members.append(last)
+
     for ln in (x.strip() for x in page1.splitlines()):
-        dotted = re.match(r"^(.+?)\s*(?:\.\s*){3,}$", ln)
+        dotted = LEADERS.match(ln)
         if ln.startswith(("President:", "Members:")):
             mode = ln.split(":")[0].lower()
         elif ln.startswith("Agenda"):
             break
+        elif not ln or mode is None:
+            continue
         elif mode == "president" and (ln.startswith("(") or bracket is not None):
             # "(United Kingdom of Great Britain" + "and Northern Ireland)" (S/PV.10101)
             bracket = f"{bracket} {ln}" if bracket is not None else ln
             if bracket.endswith(")"):
                 president, bracket = bracket[1:-1].strip(), None
-        elif mode == "president" and dotted:
-            pres_name = dotted.group(1).strip()
+        elif mode == "president" and (dotted or TITLE.match(ln)) and pres_name is None:
+            pres_name = (dotted.group(1) if dotted else ln).strip()
+        elif mode == "president" and pres_name and president is None:
+            president = ln  # "Slovenia" without brackets (S/PV.10066)
         elif mode == "members" and dotted:
-            last = dotted.group(1).strip()
-            members.append(last)
-        elif mode == "members" and last and ln and last not in reps:
-            reps[last] = ln
+            add_member(f"{pending} {dotted.group(1)}" if pending else dotted.group(1))
+            pending = None
+        elif mode == "members" and TITLE.match(ln):
+            if pending:  # "Algeria" + "Ms. Bendjama" (S/PV.10068)
+                add_member(pending)
+                pending = None
+            if last and last not in reps:
+                reps[last] = ln
+        elif mode == "members" and last and last not in reps and not pending:
+            reps[last] = ln  # a representative printed without a title
+        elif mode == "members":
+            pending = f"{pending} {ln}" if pending else ln
+    if pending and mode == "members":
+        add_member(pending)
     if president and president not in members:
         members.append(president)
     if president and pres_name:
@@ -196,6 +231,51 @@ def country_from_cover(speaker: str, reps: dict[str, str]) -> str | None:
     words = {w.lower().strip(".,") for w in speaker.split()}
     hits = [c for c, rep in reps.items() if surname(rep) in words]
     return hits[0] if len(hits) == 1 else None
+
+
+# The President's last words before a speaker whose heading has no country: "I now give the floor
+# to the representative of Egypt." (S/PV.10011), "… to His Excellency Mr. Petr Pavel, President of
+# the Czech Republic." (S/PV.10004).
+FLOOR = re.compile(r"give the floor to (.+?)\.?\s*$", re.S)
+FLOOR_REP = re.compile(
+    r"^(?:the )?(?:representative|(?:Permanent )?[Oo]bserver) of (?:the )?(.+?)"
+    r"(?: to the United Nations)?$"
+)
+FLOOR_TITLE = re.compile(
+    r"^(?:(?:Transitional|Acting|Interim) )?(?:President|Vice-President|Prime Minister|"
+    r"Deputy Prime Minister|Chancellor|King|Emir) of (?:the )?(.+)$"
+)
+# "President of the European Council", "… of the International Committee of the Red Cross".
+NOT_A_STATE = re.compile(
+    r"\b(?:Council|Committee|Commission|Union|Organi[sz]ation|Red Cross|Bank|Fund|Court|"
+    r"Assembly|Agency|Authority|Federation of)\b"
+)
+
+
+def country_from_floor(previous: dict | None, speaker: str) -> str | None:
+    """Returns the country (or observer) that the President names when giving the floor, or None.
+
+    Args:
+        previous: The statement just before the speaker's statement.
+        speaker: The speaker as printed ("President Pavel", "Mr. Mahmoud").
+
+    The 'representative/observer of X' form is the Council's fixed wording. The title form
+    ('Mr. Petr Pavel, President of the Czech Republic') counts only if it names the speaker's
+    surname and X is not an organisation.
+    """
+    if not previous or previous["role"] != "presiding":
+        return None
+    m = FLOOR.search(previous["text"][-400:])
+    if not m:
+        return None
+    called = " ".join(m.group(1).split())
+    if r := FLOOR_REP.match(called):
+        return r.group(1)
+    name, _, title = called.partition(", ")
+    t = FLOOR_TITLE.match(title)
+    if t and speaker.split()[-1] in name.split() and not NOT_A_STATE.search(t.group(1)):
+        return t.group(1)
+    return None
 
 
 def turns(paras: list[dict]) -> list[dict]:
@@ -490,6 +570,8 @@ def attach_statements(items: list[dict], events: list[dict], of_item: dict) -> l
                     target["after"].append(stmt)
                 elif state in ("before", "none"):
                     pending.append(stmt)
+                else:  # "voting": no block can hold it; keep it visible as unattached
+                    unattached.append(stmt)
         elif it["role"] == "presiding" and it["kind"] == "text":
             text = it["text"]
             if BEFORE_CALL.search(text):
@@ -536,11 +618,14 @@ def _set_affiliations(stmts: list[dict], members: list[str], reps: dict[str, str
 
     Whether a speaker is a Council member is decided later, by ISO3 (`meetings.members`).
     """
-    for s in stmts:
+    for i, s in enumerate(stmts):
         s["affiliation_source"] = "national statement" if s["national"] else "heading"
         if s["role"] == "speaker" and not s["affiliation"]:
             s["affiliation"] = country_from_cover(s["speaker"], reps)
             s["affiliation_source"] = "cover" if s["affiliation"] else None
+            if not s["affiliation"]:
+                s["affiliation"] = country_from_floor(stmts[i - 1] if i else None, s["speaker"])
+                s["affiliation_source"] = "floor" if s["affiliation"] else None
         elif not s["affiliation"]:
             s["affiliation_source"] = None
         elif s["role"] == "speaker" and not any(prefix_match(s["affiliation"], m) for m in members):

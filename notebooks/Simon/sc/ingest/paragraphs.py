@@ -10,7 +10,8 @@ Output (see FIELD_DICTIONARY.md); the records of the run replace their old rows:
 
 SC records are single-column. Each PDF text block is one paragraph; a paragraph's first line is
 indented, which is how a paragraph that runs over a page break is told apart from a new one.
-Running headers/footers (symbol, date, page "2/13", job number) are dropped; page 1 (cover:
+Running headers/footers (symbol, date, page "2/13", job number) are dropped, but only blocks of
+that form: other text in the margin zones stays (`sc_meeting_pages.margin`); page 1 (cover:
 President, members, agenda) is kept with `kind = "front matter"`, without the correction notice
 and barcode.
 """
@@ -25,7 +26,7 @@ from collections import Counter
 import pymupdf
 
 from sc.common import natural_key, pdf_path
-from sc.db import MEETING_PAGES, MEETING_PARAGRAPHS, MEETINGS, db, save
+from sc.db import MEETING_PAGES, MEETING_PARAGRAPHS, MEETINGS, db, job_done, save
 
 HEADER_MAX_Y = 62  # running header (symbol, agenda title, date) sits above this on pages 2+
 FOOTER_MIN_Y = 735  # page number "2/13" and job number sit below this
@@ -37,6 +38,13 @@ VOTE_LABEL = re.compile(
     r"|Not participating|Absent)\s*:\s*$",
     re.I,
 )
+# What the running header and footer of pages 2+ print. A block in the margin zones is dropped only
+# if it has this form; any other block there is body text (a paragraph that starts low on the
+# page: S/PV.10057 p. 21, S/PV.9841 p. 24) and stays.
+# Header: the symbol and the date, in any order, often with the agenda title between them
+# ("10/9/2025 Maintenance of … S/PV.9991 (Resumption 2)").
+RUNNING_HEADER = re.compile(r"^(?=.*\bS/PV\.\d+)(?=.*\b\d{1,2}/\d{1,2}/\d{4}\b)")
+RUNNING_FOOTER = re.compile(r"^[\d\s/\-\x00-\x1f]*\b\d{1,3}/\d{1,3}\b[\d\s/\-\x00-\x1f]*$")
 COVER_NOISE = re.compile(
     r"^(This record contains the text|Accessible document|Please recycle|\d{2}-\d{5} \(E\)|\*\d+\*)"
 )
@@ -114,9 +122,31 @@ def left_margin(doc: pymupdf.Document) -> float:
     return float(starts.most_common(1)[0][0]) if starts else 72.0
 
 
-def paragraphs_of(symbol: str, doc: pymupdf.Document) -> list[dict]:
-    """Returns the paragraphs of one record PDF, without running headers and footers."""
+def in_margin(pno: int, y0: float, text: str) -> tuple[bool, bool]:
+    """Returns (drop, kept_in_margin) for a block: running header/footer, or body text there."""
+    if pno == 0:
+        return bool(COVER_NOISE.match(text) or y0 > FOOTER_MIN_Y), False
+    if y0 < HEADER_MAX_Y:
+        drop = bool(RUNNING_HEADER.search(text))
+    elif y0 > FOOTER_MIN_Y:
+        drop = bool(RUNNING_FOOTER.match(text))
+    else:
+        return False, False
+    return drop, not drop
+
+
+def paragraphs_of(symbol: str, doc: pymupdf.Document, margin_log: dict | None = None) -> list[dict]:
+    """Returns the paragraphs of one record PDF, without running headers and footers.
+
+    Args:
+        symbol: The meeting.
+        doc: The PDF.
+        margin_log: If given, gets `dropped` (number of header/footer blocks) and `kept` (blocks in
+            the margin zones that are not a header or footer and stay as text), for sc.check.
+    """
     margin = left_margin(doc)
+    log = margin_log if margin_log is not None else {}
+    log.update(dropped=0, kept=[])
     paras: list[dict] = []
     prev_kind = None
     for pno, page in enumerate(doc):
@@ -128,10 +158,12 @@ def paragraphs_of(symbol: str, doc: pymupdf.Document) -> list[dict]:
             if not text:
                 continue
             x0, y0, x1, y1 = b["bbox"]
-            if pno > 0 and (y0 < HEADER_MAX_Y or y0 > FOOTER_MIN_Y):
+            drop, kept = in_margin(pno, y0, text)
+            if drop:
+                log["dropped"] += 1
                 continue
-            if pno == 0 and (COVER_NOISE.match(text) or y0 > FOOTER_MIN_Y):
-                continue
+            if kept:
+                log["kept"].append({"page": pno + 1, "y0": round(y0, 1), "text": text[:200]})
             spans = _spans(b)
             sizes = [s["size"] for s in spans if s["text"].strip()]
             size = sorted(sizes)[len(sizes) // 2] if sizes else 0
@@ -202,10 +234,16 @@ def main() -> None:
     n_p = 0
     for symbol in symbols:
         with pymupdf.open(pdf_path(symbol)) as doc:
-            save(MEETING_PAGES, [{"_id": symbol, "pages": [page.get_text() for page in doc]}])
-            paras = [{"_id": f"{symbol}#p{p['para']}", **p} for p in paragraphs_of(symbol, doc)]
+            margin_log: dict = {}
+            paras = [{"_id": f"{symbol}#p{p['para']}", **p}
+                     for p in paragraphs_of(symbol, doc, margin_log)]  # fmt: skip
+            pages = [page.get_text() for page in doc]
         n_p += save(MEETING_PARAGRAPHS, paras, scope={"symbol": symbol})
+        # After the paragraphs: the margin log must describe the stored paragraphs.
+        save(MEETING_PAGES, [{"_id": symbol, "pages": pages, "margin": margin_log}])
     print(f"{len(symbols)} records processed, {n_p} paragraphs")
+    if not wanted:  # a run on some records only does not make the whole collection current
+        job_done("paragraphs", records=len(symbols), paragraphs=n_p)
 
 
 if __name__ == "__main__":
