@@ -1,11 +1,11 @@
 """Prototype: what Security Council members said on the record about their votes.
 
 One fixed meeting, one card per vote event, one row per Council member. The highlighted sentences
-come from the reason model (model A, notebooks/Simon/sc/reason/train.py), whose `predict` writes
-the scores into the statements: the sentences with a score of at least 0.5 (at most 3), else the
-top sentence in grey ("Model unsure"). An expander shows the full statement with the quoted
-sentences marked. The score is not calibrated yet (plan step 6), so the page shows a three-step
-meter, the number on hover. A statement without scores shows "[no model output]".
+come from the reason model (model A, `sc/reason/train.py` on the branch `simon.sc_reason`), whose
+`predict` writes the scores into the statements: the sentences with a score of at least 0.5 (at
+most 3), else the top sentence in grey ("Model unsure"). An expander shows the full statement with
+the quoted sentences marked. The score is not calibrated yet (plan step 6), so the page shows a
+three-step meter, the number on hover. A statement without scores shows "[no model output]".
 
 A dropdown selects the meeting (`?meeting=S/PV.…`). It offers only the dev meetings (Nov-Dec 2025)
 with a vote, because the model did not train on them. The test meetings (2026)
