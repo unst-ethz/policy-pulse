@@ -58,6 +58,7 @@ flowchart LR
     events --> positions
     positions -->|"sentences[].stated_votes"| docs
     positions --> review2[/"positions_review.md<br/>REVIEW"/]:::rev
+    predict["reason/train.py predict"]:::run -->|"sentences[].reason_score"| docs
     meetings & events & docs & names --> check["sc.check"]:::run
     check --> review3[/"check_report.md<br/>REVIEW"/]:::rev
 ```
@@ -246,6 +247,7 @@ because a record that is not yet published must be fetched later). Output:
 | Resolutions | `resolution_totals_differ` (warn), `resolution_link_broken`, `resolution_on_two_events` | each resolution points to one vote event with the same totals |
 | Speech index | `speech_index_speaker_missing` (warn), `speech_index_country_differs` (info), `speech_index_in_capacity` (info) | every country that the index lists has a statement; if a statement has the speaker's surname with another country, or with no country and an office in the index, the record is used |
 | References | `statement_meeting_missing`, `vote_event_meeting_missing`, `statement_record_stale`, `link_event_missing`, `link_event_differs`, `stated_vote_without_link`, `stated_vote_non_member`, `stated_vote_differs` (warn), `reason_score_stale` | links, stated votes and reason scores point to an existing vote event of the same draft and meeting, and to the current text |
+| Reason tables | `frozen_table_differs`, `label_sentence_missing` | the frozen sentence table vs the statements; each label points to a frozen sentence |
 | Jobs | `job_stale` (error), `job_never_recorded` (info) | each job in `sc_job_runs` finished after the jobs it reads (`check.READS`) |
 
 Severity is `error` unless the table says `warn` or `info`.

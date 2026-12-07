@@ -1,6 +1,6 @@
 """Cross-checks of the SC data: one read-only pass over MongoDB, after the jobs.
 
-The jobs (sc/ingest) write the data and stop on errors that would damage it (guards:
+The jobs (sc/ingest, sc/reason) write the data and stop on errors that would damage it (guards:
 delete limits, id and hash checks). This module finds what is missing, what two sources tell
 differently, what points to the wrong place and what is stale. It reads only MongoDB: it does not
 run the parser again, so it checks the stored data, not the code that made it. What the record
@@ -44,6 +44,9 @@ from sc.db import (
     MEETING_PAGES,
     MEETING_PARAGRAPHS,
     MEETINGS,
+    REASON_LABELS,
+    REASON_SENTENCES,
+    REASON_VERSIONS,
     RESOLUTIONS,
     STATEMENTS,
     VOTE_EVENTS,
@@ -190,6 +193,14 @@ CODES = {
         "error",
         "Reason scores were made for another text or sentence cut of the statement.",
     ),
+    "frozen_table_differs": (
+        "error",
+        "A frozen sentence table no longer matches the statements (labels point to wrong text).",
+    ),
+    "label_sentence_missing": (
+        "error",
+        "A label names a sentence that is not in its frozen sentence table.",
+    ),
     # staleness
     "job_stale": ("error", "A job ran before a job whose output it reads: run it again."),
     "job_never_recorded": ("info", "A job has no run record yet (it ran before records existed)."),
@@ -231,6 +242,8 @@ READS = {
     "statements": ["paragraphs", "catalog", "countries"],
     "links": ["count", "statements"],
     "positions": ["links", "count"],
+    "predict_dev": ["statements"],
+    "predict_test": ["statements"],
 }
 # A running header: the meeting symbol and a date in one block.
 HEADER_LIKE = re.compile(r"^(?=.*\bS/PV\.\d+)(?=.*\b\d{1,2}/\d{1,2}/\d{4}\b)")
@@ -615,6 +628,27 @@ def check_statements(d: dict, f: Findings) -> None:
             )
 
 
+def check_reason_tables(f: Findings) -> None:
+    """The frozen sentence tables still match, and every label points into its table."""
+    from sc.reason.sentences import check_frozen  # noqa: PLC0415
+
+    ids_of = {}
+    for v in db()[REASON_VERSIONS].find({}, ["_id"]):
+        problems = check_frozen(v["_id"])
+        for problem, n in problems.items():
+            f.add("frozen_table_differs", REASON_VERSIONS, str(v["_id"]), f"{problem}: {n}")
+        ids_of[v["_id"]] = {
+            r["sentence_id"]
+            for r in db()[REASON_SENTENCES].find({"version": v["_id"]}, ["sentence_id"])
+        }
+    missing = Counter()
+    for lab in db()[REASON_LABELS].find({}, ["label_set", "sentence_id", "sentences_version"]):
+        if lab["sentence_id"] not in ids_of.get(lab.get("sentences_version", 1), set()):
+            missing[lab["label_set"]] += 1
+    for label_set, n in missing.items():
+        f.add("label_sentence_missing", REASON_LABELS, label_set, f"{n} labels")
+
+
 # ------------------------------------------------------------------------------ staleness
 
 
@@ -623,7 +657,8 @@ def check_jobs(d: dict, f: Findings) -> None:
     jobs = d["jobs"]
     for job, inputs in READS.items():
         if job not in jobs:
-            f.add("job_never_recorded", JOB_RUNS, job)
+            if not job.startswith("predict"):
+                f.add("job_never_recorded", JOB_RUNS, job)
             continue
         for inp in inputs:
             if inp in jobs and jobs[inp]["finished_at"] > jobs[job]["finished_at"]:
@@ -733,6 +768,7 @@ def main() -> None:
     check_votes(d, f)
     check_speech_index(d, f)
     check_statements(d, f)
+    check_reason_tables(f)
     check_jobs(d, f)
     job_issues(f)
 
