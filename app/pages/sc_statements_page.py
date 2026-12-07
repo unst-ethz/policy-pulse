@@ -89,9 +89,9 @@ def _query(read: Callable[[Database], T]) -> T | None:
 def _dev_meetings() -> list[dict]:
     """Returns the first vote event of each meeting that the selector offers, by date.
 
-    A meeting is offered if it has a vote event in the dev period (Nov-Dec 2025), selected by date
-    because the reason model is not on this branch. Test (2026) stays blind until Simon has
-    labelled it.
+    A meeting is offered if it has a vote event in the dev period (Nov-Dec 2025). The selection is
+    by date, so the list does not change with the model run that is in MongoDB. Test (2026) stays
+    blind until Simon has labelled it.
     """
 
     def read(db: Database) -> list[dict]:
