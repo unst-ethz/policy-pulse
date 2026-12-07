@@ -5,24 +5,32 @@ come from the reason model (model A, notebooks/Simon/sc/reason/train.py), whose 
 the scores into the statements: the sentences with a score of at least 0.5 (at most 3), else the
 top sentence in grey ("Model unsure"). An expander shows the full statement with the quoted
 sentences marked. The score is not calibrated yet (plan step 6), so the page shows a three-step
-meter, the number on hover. A statement without scores falls back to a placeholder: the sentence
-with the stated vote, else the first sentence.
+meter, the number on hover. A statement without scores shows "[no model output]".
 
 A dropdown selects the meeting (`?meeting=S/PV.…`). It offers only the dev meetings (Nov-Dec 2025)
-with a vote and scores, because the model did not train on them. The test meetings (2026)
+with a vote, because the model did not train on them. The test meetings (2026)
 stay out until Simon has labelled them blind. Any other meeting falls back to the default,
 S/PV.10046.
 
 The page reads the MongoDB collections that the SC pipeline in notebooks/Simon/sc writes
 (`meetings`, `vote_events`, `statements`; shapes in notebooks/Simon/sc/schema.py) through
 app/mongo.py, not Postgres, and needs no torch. Without the data it shows a message.
+
+The deployed app has no MongoDB. So that a visit does not block a gunicorn worker, the queries have
+a short timeout, and after a failed connection the page does not try again for some minutes.
 """
 
 import os
 import re
+import time
+from collections.abc import Callable
+from datetime import datetime
+from typing import TypeVar
 
+import pymongo
 from dash import Input, Output, callback, dcc, html, register_page
-from pymongo.errors import PyMongoError
+from pymongo.database import Database
+from pymongo.errors import ConnectionFailure, PyMongoError
 
 from .. import data as app_data
 from ..features.resolution_list import VOTE_MAP
@@ -42,6 +50,11 @@ REASON_RUN = os.environ.get("SC_REASON_RUN", "A25-e20-s3")
 REASON_CUTOFF = 0.5  # not a calibrated threshold yet
 REASON_MAX_SHOWN = 3
 
+# A visit must not block a worker when MongoDB is not there (production has none).
+MONGO_TIMEOUT_SECONDS = 2
+MONGO_RETRY_SECONDS = 300
+_mongo_down_until = 0.0  # per worker process
+
 _VOTE_ORDER = {"Y": 0, "N": 1, "A": 2, "X": 3}
 _OUTCOME_LABEL = {"adopted": "Adopted", "failed": "Not adopted", "vetoed": "Vetoed"}
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -53,31 +66,53 @@ def _reason_run(statement: dict) -> dict | None:
     return run if run and run["run"] == REASON_RUN else None
 
 
+T = TypeVar("T")
+
+
+def _query(read: Callable[[Database], T]) -> T | None:
+    """Runs `read` on the database with a short timeout; returns None if it fails.
+
+    After a failed connection, it returns None at once for MONGO_RETRY_SECONDS.
+    """
+    global _mongo_down_until
+    if time.monotonic() < _mongo_down_until:
+        return None
+    try:
+        with pymongo.timeout(MONGO_TIMEOUT_SECONDS):
+            return read(mongo_db())
+    except PyMongoError as e:
+        if isinstance(e, ConnectionFailure):
+            _mongo_down_until = time.monotonic() + MONGO_RETRY_SECONDS
+        return None
+
+
 def _dev_meetings() -> list[dict]:
     """Returns the first vote event of each meeting that the selector offers, by date.
 
-    A meeting is offered if it has a vote event and dev scores. Only dev: the model trained on the
-    train meetings, and test (2026) stays blind until Simon has labelled it.
+    A meeting is offered if it has a vote event in the dev period (Nov-Dec 2025), selected by date
+    because the reason model is not on this branch. Test (2026) stays blind until Simon has
+    labelled it.
     """
-    db = mongo_db()
-    try:
-        scored = db.statements.distinct(
-            "meeting", {"derived.reason_run.run": REASON_RUN, "derived.reason_run.split": "dev"}
-        )
-        events = db.vote_events.find({"meeting": {"$in": scored}}).sort(
-            [("date", 1), ("meeting", 1), ("seq", 1)]
-        )
+
+    def read(db: Database) -> list[dict]:
+        dev = {"$gte": datetime(2025, 11, 1), "$lt": datetime(2026, 1, 1)}
+        events = db.vote_events.find({"date": dev}).sort([("date", 1), ("meeting", 1), ("seq", 1)])
         out: dict[str, dict] = {}
         for e in events:
             out.setdefault(e["meeting"], e)
-    except PyMongoError:
-        return []
-    return list(out.values())
+        return list(out.values())
+
+    return _query(read) or []
+
+
+def _event_name(event: dict) -> str:
+    """Returns the symbol put to the vote, or "Procedural vote" (some have no symbol)."""
+    return event["draft"] or "Procedural vote"
 
 
 def _meeting_label(event: dict) -> str:
     """Returns the selector label, e.g. 'S/RES/2803 (2025) · 17 Nov 2025 · The situation …'."""
-    name = event.get("resolution") or event["draft"]
+    name = event.get("resolution") or _event_name(event)
     d = event["date"]
     agenda = (event.get("agenda_title") or "").rstrip(".")
     return f"{name} · {d.day} {_MONTHS[d.month - 1]} {d.year}" + (f" · {agenda}" if agenda else "")
@@ -85,16 +120,16 @@ def _meeting_label(event: dict) -> str:
 
 def _load_meeting(meeting: str) -> dict | None:
     """Returns all documents of one meeting, or None if the database does not have them."""
-    db = mongo_db()
-    try:
+
+    def read(db: Database) -> dict | None:
         record = db.meetings.find_one({"_id": meeting})
         events = list(db.vote_events.find({"meeting": meeting}).sort("seq"))
         statements = list(db.statements.find({"meeting": meeting}).sort("seq"))
-    except PyMongoError:
-        return None
-    if not events or not record:
-        return None
-    return {"record": record, "events": events, "statements": statements}
+        if not events or not record:
+            return None
+        return {"record": record, "events": events, "statements": statements}
+
+    return _query(read)
 
 
 def _scored_sentences(statement: dict) -> list[dict] | None:
@@ -225,7 +260,7 @@ def _description(event: dict) -> str:
     """Returns the title of the draft without the catalogue's "Draft resolution […]" frame."""
     text = event.get("title") or ""
     m = re.fullmatch(r"(?:Draft resolution|Amendment)?\s*\[(.*)\]", text.strip())
-    return (m.group(1) if m else text).strip() or event["draft"]
+    return (m.group(1) if m else text).strip() or _event_name(event)
 
 
 def _vote_chip(vote: str) -> html.Span:
@@ -241,8 +276,16 @@ def _vote_chip(vote: str) -> html.Span:
 def _statement_line(link: dict, statement: dict, meeting: str) -> html.Div:
     """Returns one statement of a country: quote, meta line and the full statement on demand."""
     meta = ["Before the vote" if link["timing"] == "before_vote" else "After the vote"]
-    if statement["speaker"].get("spoke_in"):
-        meta.append(f"Interpreted from {statement['speaker']['spoke_in']}")
+    speaker = statement["speaker"]
+    if speaker.get("spoke_in"):
+        # A note such as "English text provided by the delegation": the text is not the UN's
+        # interpretation.
+        note = speaker.get("spoke_in_note")
+        meta.append(
+            f"Spoke in {speaker['spoke_in']}; {note}"
+            if note
+            else f"Interpreted from {speaker['spoke_in']}"
+        )
     meta.append(
         html.A(
             f"{meeting} ↗",
@@ -260,8 +303,7 @@ def _statement_line(link: dict, statement: dict, meeting: str) -> html.Div:
         extra.append(_full_statement(reasons, shown, highlight=passed))
         quote_class = "sc-quote" if passed else "sc-quote sc-quote-low"
     else:
-        text = _placeholder_sentence(statement, link["vote_event_id"])
-        quote = [html.Span(text, className="sc-run")]
+        quote = [html.Span("[no model output]", className="sc-run")]
         meta.append(html.Span("No model score", className="sc-confidence"))
         quote_class = "sc-quote sc-quote-low"
     meta_line = []
@@ -292,9 +334,11 @@ def _country_row(iso: str, vote: str, lines: list) -> html.Div:
 
 def _card_header(event: dict, record: dict) -> html.Div:
     """Returns the header of a vote card: symbols, title, outcome, totals and meeting."""
-    symbols = [html.Span(event["draft"], className="sc-symbol")]
-    if event.get("resolution"):
-        symbols += [" → ", html.Span(event["resolution"], className="sc-symbol")]
+    # Some procedural votes have no symbol; the title then says "Procedural vote".
+    symbols = []
+    for s in (event["draft"], event.get("resolution")):
+        if s:
+            symbols += ([" → "] if symbols else []) + [html.Span(s, className="sc-symbol")]
     outcome = event.get("outcome") or ""
     totals = (
         f"{event['total_yes']} yes · {event['total_no']} no · "
@@ -378,7 +422,8 @@ _BANNER = html.Div(
         "Nov–Dec 2025 that the model did not train on. ",
         html.Br(),
         "Public statements are diplomatic acts and may not reflect all considerations behind a "
-        "vote. Statements in other languages are shown in the official English interpretation.",
+        "vote. Statements in other languages are shown in the official English interpretation, "
+        "or in the English text that the delegation provided.",
     ],
     className="sc-banner",
 )
@@ -463,8 +508,9 @@ def layout(meeting: str | None = None, **_kwargs):
             [
                 html.H1("Security Council: statements on votes"),
                 html.P(
-                    f"Prototype data for {meeting} not found in MongoDB ({mongo_db().name}). Run "
-                    "the pipeline in notebooks/Simon/sc (see its README).",
+                    f"Prototype data for {meeting} not found in MongoDB ({mongo_db().name}), or "
+                    "MongoDB is not reachable. Run the pipeline in notebooks/Simon/sc (see its "
+                    "README).",
                     className="sc-banner",
                 ),
             ],

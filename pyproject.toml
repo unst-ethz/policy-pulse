@@ -91,6 +91,9 @@ notebooks = [
     "altair>=6.2.2",
     "ipykernel>=7.4.0",
     "marimo>=0.24.0",
+    # SC pipeline PDF reader (notebooks/Simon/sc/ingest: fetch, paragraphs). Exact version: a new
+    # one can change the extracted text, and the frozen reason sentence table must keep its text.
+    "pymupdf==2.2",
 ]
 # Vote-rationale sentence classifier (notebooks/Simon/sc/reason/), research only: not a runtime
 # dependency, so the Docker image (`--no-dev`) leaves it out. Run with `uv run --group reason ...`;

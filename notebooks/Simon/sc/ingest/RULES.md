@@ -120,14 +120,10 @@ be tested before the plain failure (3).
 
 ### 3.3 Checks on the outcome (`count.py` `merge_event`)
 
-| Check | Flag when it fails |
-|---|---|
-| announced counts = counted votes in the roll call / voting data | `totals_mismatch` |
-| record roll call = catalogue votes, country by country | `votes_differ` (SOURCES.md, Merge status) |
-| announced resolution number = catalogue link | `resolution_differs` |
-| `vetoed` ⇔ catalogue veto marker (089 $a = "Veto") | `outcome_differs rule=president_announced` |
-| catalogue says veto, but the text had fewer than 9 yes and failed | `outcome_differs rule=under_9_votes` (record wins; PECULIARITIES 1.7) |
-| `vetoed` has at least one permanent member voting `N` | `veto_without_permanent_no` |
+The outcome from 3.2 is not changed by a count. `count.py` compares it, the announced counts, the
+roll call and the resolution number with the catalogue, and flags each difference. The codes are
+in `SOURCES.md`, "Cross-checks". The rule that decides which value is kept is in
+`FIELD_DICTIONARY.md`, section 0, "Merge status".
 
 `vetoed_by` = the permanent members that voted `N` on a vetoed text.
 
@@ -217,14 +213,9 @@ its sentence (`sentences[k].stated_votes`):
 ## Robust parsing (how the rules stay few)
 
 The record's fixed words have small variants ("function" / "functions", "as the President"). We do
-not add one rule per variant:
-
-1. Clean the text once when the PDF is read (`paragraphs.clean`).
-2. Read the structure first and use few words: the country of a national statement comes from the
-   cover page, not from the words.
-3. A near-miss check in `count_report.md` lists the President's remarks that a loose search finds and
-   the rule missed.
-4. `phrase()` writes a wording with its variants in one line (section 0).
+not add one rule per variant. The three tools in section 0 cover the variants. Also, read the
+structure first and use few words: the country of a national statement comes from the cover page,
+not from the words.
 
 Open ideas: group the President's paragraphs by their first words to find the templates in the data;
 list facts that must always be true (a roll call has 15 names); save the 10-record hand check as

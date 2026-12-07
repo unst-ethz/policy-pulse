@@ -22,6 +22,7 @@ Splits, by meeting and time:
 - `train`: 2025 meetings before 1 Nov 2025 (the teacher labels these).
 - `dev`: 2025 meetings from 1 Nov 2025 (the teacher labels these).
 - `test`: all 2026 meetings (held out from the teacher).
+- Other years: the build stops. Give a new year its split in `split_of` first.
 
     uv run python -m sc.reason.sentences                 # checks version 1
     uv run python -m sc.reason.sentences --version 2     # a new frozen version
@@ -50,6 +51,7 @@ VERSION = 1  # the frozen table that the labels point to
 REASON_DIR = DATA_DIR / "reason"  # files: Label Studio, agent runs, model weights, samples
 DEV_FROM = "2025-11-01"  # first day of dev; train is 2025 before it
 TEST_YEAR = 81  # Council year 81 = 2026
+TRAIN_DEV_YEAR = 80  # Council year 80 = 2025: train before DEV_FROM, dev from it
 
 
 def table_rows(version: int = VERSION) -> list[dict]:
@@ -78,10 +80,17 @@ def table_sha256(rows: list[dict]) -> str:
 
 
 def split_of(date: str, year: int) -> str:
-    """Returns "train", "dev" or "test" for a meeting date and Council year."""
+    """Returns "train", "dev" or "test" for a meeting date and Council year.
+
+    Raises:
+        ValueError: A year without a split. Else a new year (2027) would silently go into dev,
+            which selects the best epoch and which the SC page shows as Nov-Dec 2025.
+    """
     if year == TEST_YEAR:
         return "test"
-    return "train" if date < DEV_FROM else "dev"
+    if year == TRAIN_DEV_YEAR:
+        return "train" if date < DEV_FROM else "dev"
+    raise ValueError(f"no split for Council year {year} (meeting of {date}): set it in split_of")
 
 
 def build() -> tuple[list[dict], dict]:
@@ -251,6 +260,7 @@ def main() -> None:
             "scope": "member statements linked to a draft vote",
             "dev_from": DEV_FROM,
             "test_year": TEST_YEAR,
+            "train_dev_year": TRAIN_DEV_YEAR,
             "abbreviations": sorted(ABBREVIATIONS),
         },  # fmt: skip
         "counts": counts(rows),

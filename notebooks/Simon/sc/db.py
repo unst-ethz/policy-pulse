@@ -7,7 +7,7 @@ documents a job owns whole, `$set` / `$unset` on the fields it owns otherwise.
     uv run python -m sc.db          # validators and indexes (once, and after a schema change)
     uv run python -m sc.db issues   # the flagged list: every SC document with an issue, by code
     uv run python -m sc.db backup   # copy the data that cannot be made again to JSON Lines files
-    uv run python -m sc.db backup --all       # copy every SC collection
+    uv run python -m sc.db backup --all       # copy every SC collection (only the SC rows)
     uv run python -m sc.db restore <folder>   # insert the missing documents from a backup
 
 Every document type has an `issues` list ({code, detail}); the codes are in ingest/SOURCES.md.
@@ -35,6 +35,9 @@ MEETINGS = "meetings"
 VOTE_EVENTS = "vote_events"
 STATEMENTS = "statements"
 RESOLUTIONS = "resolutions"  # shared with the GA job; the SC rows have source_dataset "SC"
+# The document collections that the central database shares with the GA job.
+SHARED = (MEETINGS, VOTE_EVENTS, STATEMENTS, RESOLUTIONS)
+SC_ROWS = {"source_dataset": "SC"}
 # Pipeline data of the SC jobs: source caches, the parsed PDFs, the reviewed country names, the
 # reason model's frozen sentence tables, labels and runs.
 MARC_RECORDS = "sc_marc_records"  # full MARC records of drafts and voting data, unchanged
@@ -205,6 +208,8 @@ def flagged() -> None:
 def backup(names: tuple[str, ...] | None = None) -> Path:
     """Copies collections to `BACKUP_DIR/<time>/<collection>.jsonl` (MongoDB extended JSON).
 
+    Of the SHARED collections, only the SC rows are copied (the GA rows belong to the GA job).
+
     Args:
         names: The collections; default IRREPLACEABLE.
 
@@ -216,7 +221,7 @@ def backup(names: tuple[str, ...] | None = None) -> Path:
     for name in names or IRREPLACEABLE:
         n = 0
         with (out / f"{name}.jsonl").open("w", encoding="utf-8") as f:
-            for d in db()[name].find().sort("_id", 1):
+            for d in db()[name].find(SC_ROWS if name in SHARED else {}).sort("_id", 1):
                 f.write(json_util.dumps(d, json_options=json_util.CANONICAL_JSON_OPTIONS) + "\n")
                 n += 1
         print(f"  {name}: {n}")
@@ -230,12 +235,14 @@ def restore(folder: Path) -> None:
         docs = [json_util.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         have = {d["_id"] for d in db()[path.stem].find({}, {"_id": 1})}
         ops = [InsertOne(d) for d in docs if d["_id"] not in have]
+        inserted = len(ops)
         if ops:
             try:
                 db()[path.stem].bulk_write(ops, ordered=False)
             except BulkWriteError as e:
+                inserted = e.details["nInserted"]
                 print(f"  {path.stem}: {len(e.details['writeErrors'])} documents refused")
-        print(f"  {path.stem}: {len(ops)} inserted, {len(docs) - len(ops)} already there")
+        print(f"  {path.stem}: {inserted} inserted, {len(docs) - len(ops)} already there")
 
 
 def all_sc_collections() -> tuple[str, ...]:
@@ -245,7 +252,7 @@ def all_sc_collections() -> tuple[str, ...]:
         sorted(
             n
             for n in names
-            if n.startswith("sc_") or n in (MEETINGS, VOTE_EVENTS, STATEMENTS, RESOLUTIONS)
+            if n.startswith("sc_") or n in SHARED
         )
     )
 

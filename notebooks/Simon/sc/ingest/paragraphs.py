@@ -1,7 +1,7 @@
 """Cut SC meeting-record PDFs into paragraphs, in the layout of the GA 79 corpus.
 
-    uv run --with pymupdf python -m sc.ingest.paragraphs            # all downloaded records
-    uv run --with pymupdf python -m sc.ingest.paragraphs S/PV.9866  # just these
+    uv run --group notebooks python -m sc.ingest.paragraphs            # all downloaded records
+    uv run --group notebooks python -m sc.ingest.paragraphs S/PV.9866  # just these
 
 Output (see FIELD_DICTIONARY.md); the records of the run replace their old rows:
 - `sc_meeting_pages`       one document per record: `_id` = symbol, `pages` (raw text per page)

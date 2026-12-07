@@ -83,7 +83,8 @@ class OdsSource(Doc):
     text_sha256: str = MISSING
     """New. Hash of the PDF text. A new hash = a corrected record: replace its statements."""
     provisional: bool = MISSING
-    """New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). Do not show to users."""
+    """New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). The SC page shows it
+    as a "Provisional record" tag: the text can still change."""
     downloaded_at: Date = MISSING
     """New."""
     checked_at: Date = MISSING

@@ -7,6 +7,34 @@ its vote. The prototype page `/sc-statements` in the Policy Pulse app shows the 
 All data is in MongoDB. The documents have the shapes that the team's data-layer plan gives for
 the central database.
 
+## Setup
+
+The pipeline uses the root `pyproject.toml` and `uv.lock` of the repo. It has no project of its
+own.
+
+1. **Do the app setup first** (repo `README.md`: `uv sync`, `uv run init-env`). The step
+   `sc.ingest.countries` reads the Postgres table `member_states`. If Postgres does not run, the
+   step does not stop, but about 160 country names get no ISO3 code.
+2. **Start MongoDB** with the `docker run` command below, once. `init-env` and
+   `docker-compose.yml` do not start MongoDB. Without MongoDB, the app still works, but the page
+   `/sc-statements` shows "not found".
+3. **Run `uv run python -m sc.db`** once. It installs the validators and indexes.
+4. **Get the data.** There are two ways:
+   - Run all the steps of the Quick start. This builds all the data again, except the labels and
+     the frozen sentence table. Without them, there are no reason scores.
+   - Or restore a backup from a person who has the data. They run
+     `uv run python -m sc.db backup --all` and give you the folder. You run
+     `uv run python -m sc.db restore <folder>`. This is faster and gives you all the data.
+
+Some steps need packages that a plain `uv sync` does not install. The Quick start commands give
+them:
+
+- `--group notebooks` (`fetch`, `paragraphs`): pymupdf, locked at 2.2. Keep that version: a new
+  one can change the extracted text, and the frozen sentence table must keep its text.
+- `--group reason` (`sc.reason.train` only): torch, transformers and scikit-learn. On Linux and
+  Windows, torch comes with CUDA 12.6 (a large download on the first run). A plain `uv sync`
+  removes the group again; the next `uv run --group reason` installs it again.
+
 ## Quick start
 
 From `notebooks/Simon`:
@@ -17,9 +45,9 @@ docker run -d --name policy-pulse-mongo --restart unless-stopped -p 127.0.0.1:27
     mongodb/mongodb-atlas-local:8.0.15                         # once: local MongoDB
 uv run python -m sc.db                                         # once: validators, indexes
 uv run python -m sc.db backup                                  # copy of the data no job can make again
-uv run --with pymupdf python -m sc.ingest.fetch --subset all   # meeting list, PDFs
+uv run --group notebooks python -m sc.ingest.fetch --subset all # meeting list, PDFs
 uv run python -m sc.ingest.catalog                             # catalogue data
-uv run --with pymupdf python -m sc.ingest.paragraphs           # PDF → paragraphs
+uv run --group notebooks python -m sc.ingest.paragraphs        # PDF → paragraphs
 uv run python -m sc.ingest.countries                           # country names → ISO3
 uv run python -m sc.ingest.count                               # vote events, resolutions
 uv run python -m sc.ingest.statements                          # statements, sentences
@@ -34,7 +62,13 @@ Run the steps in this order. Stop at the first step that fails: a later step on 
 gives wrong data that looks correct. In a shell chain, use `&&` and not `;`.
 
 To use another database, set `MONGODB_URI` and `MONGODB_DATABASE` (see `app/mongo.py`). PDFs,
-model weights and reports go to `data/sc_meeting_records/` (gitignored).
+model weights and reports go to `data/sc_meeting_records/` at the repo root (gitignored;
+`SC_DATA_DIR` changes it).
+
+**The model checkpoint is not in git.** Right now, you must copy it by hand. Before you run
+`sc.reason.train predict`, put the folder `A25-e20-s3/` (`encoder/` and `head.pt`, 710 MB) into
+`data/sc_meeting_records/reason/models/`. Without it, the statements get no reason scores. The
+ingestion steps do not need it.
 
 ## Where the data is
 
@@ -50,33 +84,7 @@ model weights and reports go to `data/sc_meeting_records/` (gitignored).
 
 On a new machine, the ingestion steps work without these files. `sc.reason.sentences`, `train` and
 `predict` need the labels, the frozen table and the checkpoint from another machine (restore the
-backup with `python -m sc.db restore <backup folder>` and copy `reason/models/`).
-
-## Safety: ingestion guards, `sc.check`, backups
-
-The pipeline has two parts that are separate:
-
-- **Guards in the ingestion jobs** stop a job *before* it writes bad data:
-  - `db.save(..., scope=…)` and `statements.py` stop if a run deletes more than 5 % (minimum 25)
-    of the stored documents, or all of them. If you know that the deletion is correct (for example,
-    a parser fix that removes text which is not body text), set `SC_ALLOW_DELETE=1` for that one run.
-  - Labels (`sc_reason_labels`) are never deleted by a re-import: a label set can only grow.
-  - `links.py` stops if a stored statement or vote event changed after the links were made. Run
-    `statements` and `count` first.
-  - `positions.py` stops if a link and its vote event do not agree on the draft or the meeting.
-  - `reason/train.py predict` writes no score on a statement whose text or sentences changed.
-  - Each job writes its finish time and counts to `sc_job_runs`.
-- **`python -m sc.check`** reads all collections and writes nothing to them, except its own result
-  (`sc_check_findings`, `sc_check_runs`, and in `data/sc_meeting_records/` the files
-  `check_report.md` and `check_findings.csv`). It finds missing data, data in the wrong place, and jobs that are older than their inputs. Each code has a
-  severity (`error`, `warn`, `info`); `check.CODES` and `ingest/SOURCES.md` give the meaning.
-  A finding that a person examined and accepted goes into `check.ACCEPTED`, with a reason.
-  The script returns exit code 1 if an error is not accepted (`--strict`: also a warning).
-- **Backups.** `python -m sc.db backup` writes the collections that no job can make again (labels,
-  the frozen sentence table, model runs, the reviewed country names) to
-  `data/sc_meeting_records/backup/<time>/` as JSON lines. `backup --all` writes all SC
-  collections. `python -m sc.db restore <folder>` adds the documents that are missing and does
-  not change the documents that are there. Make a backup before a run that can delete data.
+backup with `python -m sc.db restore <backup folder>` and copy `reason/models/`, see Setup).
 
 ## Files
 

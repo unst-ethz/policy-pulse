@@ -4,10 +4,10 @@ MARC search (metadata.un.org) lists the records of a Council year; the English P
 UN Official Document System (documents.un.org). Re-runs are idempotent: PDFs already on disk are
 not downloaded again, and each meeting is updated by its symbol.
 
-    uv run --with pymupdf python -m sc.ingest.fetch --subset test          # Feb 2025 + Jan 2026
-    uv run --with pymupdf python -m sc.ingest.fetch --symbols S/PV.9866
-    uv run --with pymupdf python -m sc.ingest.fetch --subset all --years 80 81
-    uv run --with pymupdf python -m sc.ingest.fetch --refresh-provisional  # re-check provisional
+    uv run --group notebooks python -m sc.ingest.fetch --subset test          # Feb 2025 + Jan 2026
+    uv run --group notebooks python -m sc.ingest.fetch --symbols S/PV.9866
+    uv run --group notebooks python -m sc.ingest.fetch --subset all --years 80 81
+    uv run --group notebooks python -m sc.ingest.fetch --refresh-provisional  # re-check provisional
 
 Output: `meetings` (schema.Meeting, `_id` = ODS symbol) and the PDFs in data/…/pdf/. fetch.py
 `$set`s the catalogue and download fields; statements.py adds `members`, `agenda_items` and

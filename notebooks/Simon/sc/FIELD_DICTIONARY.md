@@ -37,10 +37,8 @@ own: caches of a source keep the source's names (rule T1).
 | `sc_check_findings` | one finding of the last `sc.check` run | 548 | `<code>\|<collection>\|<doc_id>\|<n>` | pipeline (`check.py`) |
 | `sc_check_runs` | the counts per code of one `sc.check` run | — | run time (ISO) | pipeline (`check.py`) |
 
-Counts of 7 Dec 2026. Files (not data): PDFs, model weights, Label Studio and subagent files,
-backups (`backup/<time>/<collection>.jsonl`, from `python -m sc.db backup`), and the reports
-`count_report.md`, `links_review.csv`, `positions_review.md`, `check_report.md`,
-`check_findings.csv` (in `data/sc_meeting_records/`).
+Counts of 7 Dec 2026. The files that are not in MongoDB (PDFs, model weights, reports, backups):
+`README.md`, "Where the data is".
 
 **Who writes what.** Each job writes only its own fields (`$set`), so the jobs do not overwrite
 each other:
@@ -450,7 +448,7 @@ The English PDF on documents.un.org (ODS). The PDF fields are missing until down
 | `status` | `"downloaded" \| "missing" \| "error"` | New. Result of the last download. |
 | `n_pages?` | `number` | New. |
 | `text_sha256?` | `string` | New. Hash of the PDF text. A new hash = a corrected record: replace its statements. |
-| `provisional?` | `boolean` | New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). Do not show to users. |
+| `provisional?` | `boolean` | New. Page 1 says "provisional". True for 513 of 516 (Dec 2026). The SC page shows it as a "Provisional record" tag: the text can still change. |
 | `downloaded_at?` | `Date` | New. |
 | `checked_at?` | `Date` | New. Last time the PDF was compared with ODS. |
 | `error?` | `string` | New. The HTTP error when status = error. |
@@ -899,7 +897,8 @@ the statements (`sentences[].reason_score`, `derived.reason_run`).
 - **A missing PDF gives a short meeting.** The 5 meetings without a PDF have `meeting_type: null`,
   no `members`, no PDF fields under `sources.ods`, `agenda_items: []` and `n_statements: 0`.
 - **`provisional` does not separate good from bad records.** It is true for 513 of 516 meetings.
-  Use `text_sha256` to see a correction. Do not show it to users.
+  Use `text_sha256` to see a correction. The SC page shows it as a "Provisional record" tag (the
+  text can still change); it is not a sign of bad data.
 - **`sc_catalog_votes.draft` can name another draft** than the one voted. Join by `_id` or
   `resolution`.
 - **Ids that carry a symbol** (vote event and statement `_id`) contain `(Resumption1)` for resumed meetings.

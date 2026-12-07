@@ -170,27 +170,14 @@ also keep B (Merge status, below). The counts of statements around a vote are no
 ### Merge status (`vote_events.merge`)
 
 Four fields can come from both sources: `votes` (with the totals and `vetoed_by`), `outcome`,
-`event_type`, `resolution`. `merge.<field>` says how `count.py` filled each one. Null: neither
-source gives a value.
+`event_type`, `resolution`. The six status values and the rule for each field are in
+`FIELD_DICTIONARY.md`, section 0, "Merge status". That table is generated from `schema.py`, so it
+always agrees with the code.
 
-| Status | Meaning | Issue on the event |
-|---|---|---|
-| `same` | Both sources give a value. The values agree. | — |
-| `catalogue_only` | Only the catalogue gives a value. | — |
-| `record_only` | Only the record gives a value. It fills the gap. | — |
-| `record_wins` | The values differ. A rule keeps the record's value. | `<field>_differ(s)` |
-| `catalogue_wins` | The values differ. A rule keeps the catalogue's value. | `<field>_differ(s)` |
-| `unresolved` | The values differ. No rule decides. The catalogue's value stays until a person decides. | `<field>_differ(s)`; `sc.check` adds `merge_unresolved` (error) |
-
-| Field | Rule when the values differ |
-|---|---|
-| `votes` | The source whose totals equal the result the President announced wins (`matches_announced`). Both or neither: `unresolved`. |
-| `outcome` | Only the catalogue's veto marker is compared. The record wins (`president_announced`; `under_9_votes`: the catalogue also marks a veto when the draft had fewer than 9 votes in favour, S/2026/870). |
-| `event_type` | The catalogue wins (`catalogue_title`: 245 $a). |
-| `resolution` | No rule: `unresolved`. |
-
-Issue detail: `kept=record|catalogue rule=… record=… catalogue=…`. `votes_differ` adds
-`announced=…` and `countries=…` (the countries whose votes differ).
+A status `record_wins`, `catalogue_wins` or `unresolved` adds the issue `<field>_differ(s)` to the
+event, with the detail `kept=record|catalogue rule=… record=… catalogue=…`. `votes_differ` adds
+`announced=…` and `countries=…` (the countries whose votes differ). For `unresolved`, `sc.check`
+also gives `merge_unresolved` (error).
 
 ## `resolutions`, SC rows (count.py)
 
