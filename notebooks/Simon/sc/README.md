@@ -79,7 +79,8 @@ ingestion steps do not need it.
 | Reports: `check_report.md`, `check_findings.csv`, `count_report.md`, `links_review.csv`, `positions_review.md` | `data/sc_meeting_records/` | Yes |
 | Labels (`sc_reason_labels`), frozen sentence table (`sc_reason_sentences`, `sc_reason_versions`) | MongoDB only | **No.** Not in git. Keep a backup. |
 | Model checkpoints (`A25-e20-s3`: 710 MB) | `data/sc_meeting_records/reason/models/` | **No** (only on the machine that trained it; `train.py` gives similar, not equal, weights) |
-| LLM label runs, Label Studio exports | `data/sc_meeting_records/reason/agent_runs/`, `label_exports/` | **No** |
+| Label Studio tasks and config (`*_tasks.json`, `*.manifest.json`, `config.xml`) | `data/sc_meeting_records/reason/labelstudio/` | In git. `python -m sc.reason.labelstudio tasks` writes them. |
+| LLM label runs, Label Studio exports (`project-*.json`) | `data/sc_meeting_records/reason/agent_runs/`, `labelstudio/exports/` | **No** (gitignored) |
 | Backups | `data/sc_meeting_records/backup/<time>/<collection>.jsonl` | `python -m sc.db backup` |
 
 On a new machine, the ingestion steps work without these files. `sc.reason.sentences`, `train` and
@@ -120,3 +121,5 @@ backup with `python -m sc.db restore <backup folder>` and copy `reason/models/`,
 | `FIELD_DICTIONARY.md` | Every collection and field. The merge status. Who writes what. |
 | `ingest/SOURCES.md` | Where each value comes from: catalogue or PDF. The cross-checks and the `sc.check` codes. |
 | `ingest/RULES.md` | How the parser reads a record: the fixed words it looks for, what each decides, known limits. |
+| `reason/REASON_GUIDELINE.md` | How to label a sentence as a reason. The Label Studio steps. |
+| `reason/REASON_STATUS.md` | The status of the reason model: data, runs, results, next steps. |

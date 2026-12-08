@@ -16,8 +16,8 @@ profile_default/
 ipython_config.py
 .venv
 
-# Local data. Only the Label Studio tasks and labels of the reason model are in git; the raw
-# project exports from Label Studio stay local.
+# Local data. Only the Label Studio tasks and config of the reason model are in git; the labels
+# are in MongoDB, and the raw project exports from Label Studio stay local.
 /data/*
 !/data/sc_meeting_records/
 /data/sc_meeting_records/*
