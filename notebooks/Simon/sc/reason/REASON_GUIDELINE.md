@@ -1,0 +1,236 @@
+# Labelling guideline: stated reasons for a vote
+
+**Version 0.4 (24 Nov 2026).** Write the version into every label file. A change to a rule
+makes a new version (see the change log at the end). Plan: `../../vote_rationale_decisions.md`, choices 7
+and 8, Reason model step 1. Sentences: the frozen table, version 1 (`sentences.py`, `sc_reason_sentences`). Tasks and
+converter: `labelstudio.py`.
+
+All examples are from the **train** split (2025, before 1 November). Do not add examples from 2026:
+2026 is the test set.
+
+Sections 1–6 are in use. The training labels use v0.3: v0.4 gave no gain on check 2 (see the
+change log). The rules of v0.1 and v0.2 are in the git history of this file.
+
+## 1. The task
+
+You see one statement by a Council member. It is directly linked to a vote on a draft resolution.
+The header gives the delegation, the draft symbol(s) and if the statement is before or after the
+vote. The statement is split into numbered sentences.
+
+For each sentence, decide:
+
+> **Does this sentence give the reason (or a reason) that the member gives for its own vote on
+> this draft?**
+
+Reason sentences are true, all other sentences are false. **Use your intuition as a careful reader.**
+Section 3 shows how we decided in the guideline check. It gives examples, not rules.
+
+- Read the **whole statement first**, then label.
+- Label **every** sentence that gives a reason, not only the best ones. If the reasons are in five
+  sentences, label all five. The app selects the 1–3 sentences that it shows **after** the model
+  (section 5). Give your "best sentence" with the optional Key reason label.
+- Expect few labels: usually 0–5 sentences in a statement. This is an expectation, not a target. Do
+  not remove a reason only to keep the number small.
+- A sentence that only names the vote ("Based on these reasons, we voted X.") is **false**. The
+  sentences that it points back to are true.
+- **Do not look up the vote.** The model never sees it (choice 7). Use only what the text says.
+- About 2–3 minutes per statement. If one sentence takes more than a minute, make your best guess,
+  tick "Hard / unsure" and write a note.
+
+## 2. Labels
+
+| Sentence label | Use it when |
+|---|---|
+| **Reason** | The sentence gives a reason, or part of a reason, for the member's own vote on the draft. |
+| **Key reason** | Optional, at most **one** per statement: the reason sentence that you would show first in the app. A Key reason is also a Reason. Give it only the Key reason label. |
+| *(no label)* | All other sentences. |
+
+| Statement check mark | Use it when |
+|---|---|
+| **No explicit reason** | No sentence has a label. Tick it so that the statement does not look skipped. |
+| **Hard / unsure** | At least one decision was hard, or the link to the draft looks wrong. Write the sentence number(s) and why in the note, e.g. `6: adjacent` or `3-4: concession?`. |
+
+## 3. How we decide (examples, not rules)
+
+The question in section 1 is the only rule. This section shows how we answered it in the guideline
+check, so that our intuitions agree. Do not search for the matching row and copy its answer. Read
+the sentence in its statement and ask the question. A row can look the same and still be different
+(a "thank you" can carry a reason, see below).
+
+**When you are unsure, ask how the text connects the sentence to the vote.**
+
+- A sentence that **judges the draft** (what the member finds good or missing in the text, what the
+  negotiation changed or did not change, its own proposals) is connected by its topic. The member
+  talks about the text that it votes on, so this is usually its reason, also when it repeats or sums
+  up a criticism that the member gave just before. A neutral description of the text does not judge
+  it. A complaint about a text that the member voted for argues the other way.
+- A sentence that says **why the mission, panel or measure that the draft renews or creates is
+  needed or good** (its role, what it achieves, what the new text lets it do) argues for the text.
+  When the member voted for the text or welcomes it, this is a reason, also with no "because" (UK,
+  S/PV.9860#s5:9). When the member abstained or voted against, it argues the other way (a concession,
+  China, S/PV.10030#s6:1).
+- A sentence about **the world** (the situation, facts, evidence, the member's policy) is connected
+  only if the text makes the connection: in the vote sentence, or in a later sentence about the vote
+  or the draft that points back to it ("for these reasons", "against this backdrop", "those
+  points"). Without this, a reader can guess that it is a reason, but the member does not say so.
+  A situation that a later sentence points back to is a reason only if the text presents the draft
+  as an answer to it: the draft addresses, ends or improves that situation (Korea, S/PV.10000#s21:3–5:
+  famine, then "against this backdrop" and the draft). If the text only says that the situation shows the need for
+  something in the draft (for example, more monitoring), the sentence that says so is the reason and
+  the situation sentences are false.
+- A sentence that **only points back** ("For this reason, Denmark decided to vote against the draft
+  resolution.") gives no reason itself. The sentences that it points to give the reason.
+- If no sentence gives a reason, tick **"No explicit reason"**. Do not label the best sentence that
+  is available: the app then shows nothing, and for this statement that is correct.
+
+**Examples: Reason**
+
+| Example (train) | Why |
+|---|---|
+| "The United Kingdom voted in favour of the draft resolution (S/2025/353) today because the intolerable situation in Gaza needs to end." (S/PV.9929#s9:0) | vote and reason in one sentence |
+| "We did so because we firmly believe that UNIFIL continues to play an essential role …" (S/PV.9989#s12:2) | gives the reason for the vote sentence before it (that sentence is false) |
+| "Regrettably, today's resolution … falls far short of that vision." (S/PV.9866#s22:12) | judges the draft |
+| "We were unable to support such an unbalanced text." (S/PV.10030#s18:1) | the reason is in the description of the text |
+| "We thank the penholders for agreeing to restore language from resolution 2752 (2024), including on due process and the focal point mechanism." (S/PV.10018#s8:8) | a thank-you, but its content is what the member got into the text |
+| Famine in Gaza, then "Against this backdrop, the Republic of Korea has participated … in a new endeavour …" (S/PV.10000#s21:3–5) | facts, but the text points back to them |
+| "Our vote reflects a strong commitment to maritime security in the Red Sea …" (S/PV.9958#s5:1) | names the vote and says what it stands for |
+| "The vote in abstention cast by Algeria today is consistent with our previous votes …" (S/PV.9836#s15:0) | consistency is a reason |
+| "Slovenia welcomes the unanimous renewal of the mandate …, which reaffirms the Security Council's unity in maintaining peace and stability …" (S/PV.10028#s11:6) | the welcome gives its grounds |
+| "It is the weight of our responsibility as an elected member of the Council that led us to react …" (S/PV.9929#s19:7) | a penholder says why it made the draft |
+| "Our support for the resolution was also premised on the understanding that …" (S/PV.9866#s24:6) · "Our vote in favour of this resolution aimed to contribute to …" (S/PV.9866#s26:14) | conditions and purpose |
+
+Before the vote, "will vote against because …" is the same as "voted against because …". In a group
+statement (A3+, E10 …), a reason of the group counts.
+
+**Examples: false (no label)**
+
+| Example (train) | Why |
+|---|---|
+| "Somalia voted in favour of the resolution …" (S/PV.9989#s12:1) · "For those reasons, Denmark abstained in the voting on today's resolution." (S/PV.9866#s22:18) | only the vote, no reason in the sentence |
+| "We therefore welcome the unanimous support for resolution 2776 (2025)." (S/PV.9872#s5:6) | a welcome with no content |
+| "That is why we must stand up against aggression whenever and wherever it occurs …" (S/PV.9866#s22:4) | a general principle, not given for this vote |
+| "We are gravely concerned about the maritime attacks in the Red Sea …" (S/PV.9836#s5:3) · "This has been documented in more than 60 reports by the International Atomic Energy Agency." (S/PV.10001#s18:5) | true and relevant, but the text does not connect it to the vote |
+| "Sanctions would directly hurt ordinary Iranians …", then "Pakistan therefore opposes intimidation or coercion …" (S/PV.10006#s12:14, 16) | the draft prevents sanctions, so a reader sees the connection, but the text connects it to a policy, not to the vote (Hard) |
+| "The resolution just adopted renews the Mission's mandate for one year …" (S/PV.10031#s8:7) | a neutral description of the text |
+| "We hope that, going forward, the penholder will constructively facilitate thorough consultations …" (S/PV.10030#s6:5) | a hope for the future |
+| "Guyana therefore deeply regrets the use of the veto today …" (S/PV.10000#s14:2) | about the votes of others |
+| "Despite the imperfections of that resolution, the A3+ has voted in favour of it." (S/PV.9838#s12:2) · "China supports the extension of MINURSO's mandate …" before "China therefore had to abstain" (S/PV.10030#s6:1) | argues the other way (a concession) |
+| "Our vote should not be mistaken for opposition to diplomacy — quite the contrary." (S/PV.10006#s9:11) | what the vote does not mean |
+
+A reason that is given only for a vote on an amendment or a procedural motion is not a reason for
+the vote on the draft, unless the text says so.
+
+## 4. Worked statements (train)
+
+**China, S/PV.10030#s6, after the vote (resolution 2797 (2025)).**
+
+| # | Sentence (short) | Label | Why |
+|---|---|---|---|
+| 0 | MINURSO "has made positive contributions …" | | background |
+| 1 | "China supports the extension of MINURSO's mandate for one year …" | | concession, argues for the text |
+| 2 | "During consultations …, China offered many constructive inputs, hoping to produce a text that was more balanced and fairer …" | Reason | what the negotiation did not give |
+| 3 | "Regrettably, the resolution failed to adequately balance and take on board the concerns of all parties …" | Key reason | what the text lacks, the most direct |
+| 4 | "China therefore had to abstain in the voting." | | only the vote |
+| 5 | "We hope that, going forward, the penholder will …" | | hope |
+
+**Denmark, S/PV.9866#s22, after the vote (resolution 2774 (2025)).**
+
+| # | Sentence (short) | Label | Why |
+|---|---|---|---|
+| 0–11 | the Charter; "That is why we must stand up against aggression"; Ukraine; "But peace must be on the right terms." | | principle and background, not about the draft |
+| 12 | "Regrettably, today's resolution … falls far short of that vision." | Reason | what the text lacks |
+| 13 | "We need to reject the false equivalence between aggressor and victim." | Key reason | the most concrete point (12 is also a good choice) |
+| 14–15 | "We need to reaffirm our commitment to Ukraine's sovereignty …" · "We need a peace that is comprehensive, just and lasting …" | Reason | what the text lacks |
+| 16–17 | "Our amendments sought to address those issues." · "They represented the minimum …" | Reason | own amendments |
+| 18 | "For those reasons, Denmark abstained in the voting on today's resolution." | | only the vote |
+| 19–24 | closing words to the people of Ukraine | | |
+
+**Somalia, S/PV.9989#s12, after the vote (resolution 2790 (2025)).**
+
+| # | Sentence (short) | Label | Why |
+|---|---|---|---|
+| 0 | thanks to France, the penholder | | |
+| 1 | "Somalia voted in favour of the resolution to extend the mandate of … UNIFIL." | | only the vote |
+| 2 | "We did so because we firmly believe that UNIFIL continues to play an essential role …" | Key reason | "We did so because" |
+| 3– | "We are aware of the grave pressures faced by the Lebanese people …" and more | | position, not given as a reason for the vote |
+
+**Slovenia, S/PV.9993#s8, after the vote (resolution 2791 (2025)).**
+
+| # | Sentence (short) | Label | Why |
+|---|---|---|---|
+| 0–1 | thanks; "We welcome today's adoption." | | |
+| 2 | "Slovenia voted in favour … not because we see sanctions as an end in itself, but because they remain a necessary tool …" | Key reason | vote and reason in one sentence |
+| 3 | "The Panel of Experts has provided a body of evidence of violations …, confirming the need for continued monitoring …" | Reason | "Our vote reflects just that" points back to it |
+| 4 | "These violations are enabled by those who continue to supply arms …" | Reason | same |
+| 5 | "Our vote reflects just that." | | only the vote |
+| 6– | the Panel must be operational; the crisis beyond Darfur | | not given as a reason |
+
+**Answers from the guideline check (v0.3).** Train statements that Simon and Claude labelled in the
+first check. Only the decided sentences are in the table.
+
+| Statement | Reason | False | Why |
+|---|---|---|---|
+| UK, S/PV.9866#s20 | 6, 7, 10, 12, 13, 14 | 3 | 14 has content and a vote ("our proposals making those points clear were not taken on board, and we therefore could not support"). 6, 7, 10, 12, 13 say what the text lacks ("no equivalence … in how the Council refers to this war") and are "those points". 3 is a principle. |
+| Republic of Korea, S/PV.10000#s21 | 3–7 | 8 | 6 ("Against this backdrop") points back to 3–5. 8 is regret about the outcome. |
+| Denmark, S/PV.10001#s18 | 12–15, 18 | 5, 17 | 17 only names the vote and points back to 12–15. 5 is evidence with no tie. |
+| Pakistan, S/PV.10006#s12 | 1–7 | 0, 9, 13–16 (Hard) | 6 ("With this in mind") points back to 3–5 and has content. 13–15 (sanctions hurt) are connected by 16 to a policy, not to the vote. |
+| Pakistan, S/PV.10009#s11 | 9–17, 19–20 | 18, 22 | Each gap in the text is about the draft. 17 ("these shortcomings") points back. 18 and 22 are hopes. |
+| UK, S/PV.9860#s5 | 9 (Hard) | 0, 8, 11 | 9 ties the situation to the Panel that the resolution renews. 11 is a complaint about a text the UK voted for. |
+| China, S/PV.10006#s7 | none | all | No explicit reason. |
+| Slovenia (penholder), S/PV.9929#s19 | 7, 14, 22, 24, 25 | 13 | Why the elected members made the draft and what it is meant to do. 13 ("That is why draft resolution S/2025/353 had only one focus") explains the design of the text, not the vote. |
+| Pakistan, S/PV.10018#s8 | 5, 6, 8, 11 | 4, 10 | 8 thanks the penholders for language that Pakistan wanted in the text. 4 is a general view of sanctions, 10 a welcome of the unanimity. |
+| Colombia, S/PV.10031#s8 | 0 | 7, 8 | 7 describes the resolution, 8 is a call. |
+
+## 5. How we use the labels
+
+- **Model:** Reason and Key reason are positive (1). All other sentences are 0. The model reads the
+  whole statement (never the vote) and gives each sentence a score (plan, choice 9).
+- **App:** shows the 1–3 sentences with the highest scores, if they are above a threshold. The
+  selection is done after the model, not by the labels.
+- **Key reason:** tests if the model's top sentence is the one that a person would show first.
+- **Guideline check:** Simon and Claude label the same 20 train statements independently
+  (`check` tasks). We compare. Where we disagree, we add a rule and
+  make a new version. Only then does Claude label train and dev. The first check (v0.2, 24 Nov 2026)
+  gave kappa 0.40 and led to v0.3. Because these 20 statements are now discussed, a second, short
+  check on new train statements measures v0.3: `check2`, 10 statements, 185 sentences. Simon labels
+  it blind; he does not see the model labels for it first.
+- **Pre-labels (24 Nov 2026):** Claude Code subagents label with sections 1–4 of this guideline in
+  their prompt (`label_agents.py`). Sonnet labelled 70 % of 2025 (train and dev). The 10 statements
+  in the section 4 answers table are in every prompt, so agreement on them is no test of the
+  labels.
+- **Test set:** Simon labels 50 statements of 2026 blind (`test` tasks): no pre-labels, no votes,
+  S/PV.10119 first.
+
+## 6. Label Studio
+
+1. Start it (once installed, it is cached):
+   `uvx --python 3.12 --with 'sentry-sdk<3' label-studio start` (Label Studio 1.23 fails to start
+   with sentry-sdk 3). It opens http://localhost:8080. The first time, make a
+   local account. Label Studio keeps its data in `~/.local/share/label-studio`, not in the repo.
+   The task files are not in git. If `data/sc_meeting_records/reason/labelstudio/` is empty, make
+   them first, from `notebooks/Simon`: `uv run python -m sc.reason.labelstudio tasks`.
+2. Make the project **"Reason – guideline check (train)"**. Settings → Labeling Interface → Code:
+   paste `data/sc_meeting_records/reason/labelstudio/config.xml`. Import `check_tasks.json` from the
+   same folder.
+3. Make the project **"Reason – test (blind)"** with the same config. Import `test_tasks.json`. Never
+   import predictions into this project. Keep Task Sampling (project settings) on
+   "Sequential", the default, so that S/PV.10119 comes first.
+4. Label: select any part of a sentence, then press `1` (Reason) or `2` (Key reason), or select the
+   label first. A selection over several sentences labels all of them. Tick the check marks, write
+   the note, then **Submit**.
+5. Export: Export → JSON. Save the file in `data/sc_meeting_records/reason/labelstudio/exports/`.
+   Then, from `notebooks/Simon`:
+   `uv run python -m sc.reason.labelstudio convert ../../data/sc_meeting_records/reason/labelstudio/exports/<file>.json --set check`
+   (or `--set test`). It writes the label set `human_<set>` (`sc_reason_labels`) and lists statements that look
+   skipped or have two Key reasons.
+
+## Change log
+
+| Version | Date | Change |
+|---|---|---|
+| 0.1 | 2026-11-23 | First draft. Label "Reason (needs previous sentence)" from the first Label Studio sketch renamed to "Reason (needs context)", because a block before a T2 tie needs the *next* sentence. |
+| 0.2 | 2026-11-23 | Simplified after Simon's review: intuition first, Simon's task text as section 1. One label (Reason) plus an optional Key reason (one per statement); "Reason (needs context)" removed. A sentence that only names the vote is false. Label every reason sentence; the app selects 1–3 after the model. A criticism next to a vote sentence with no linking word: intuition, tick Hard, note `adjacent`. |
+| 0.3 | 2026-11-24 | After the first guideline check (20 train statements, kappa 0.40; Claude labelled whole argument chains, Simon labelled situation sentences with no tie). Main rule in section 3: sentences about the draft are Reason with no linking word; sentences about the world are Reason only if a later sentence about the vote or the draft points back to them, or if they are in the vote sentence; a linking sentence is Reason only if it has content. No tie anywhere: "No explicit reason". A welcome with grounds in the same sentence is Reason. Answers from the check added to section 4. |
+| 0.3 (amended) | 2026-11-24 | Same day, before any labelling with v0.3: section 3 rewritten as examples with a "Why" column instead of case rules, after Simon's review ("no hard rules like thanks → false"). The section 1 question is the only rule; the connection test helps in unsure cases. Simon's decisions added to section 4: penholder motives are a reason (S/PV.9929#s19), a thank-you for language in the text is a reason (S/PV.10018#s8:8), a connection only to a policy is false + Hard (S/PV.10006#s12:13–16), "those points" includes S/PV.9866#s20:6, 7, 10. |
+| 0.4 | 2026-11-24 | After check 2 (Simon blind, 10 train statements, kappa 0.52–0.59 against the LLM labels; the LLMs marked about 40 % more sentences). Simon's decisions, in section 3 as text (no check 2 sentence is quoted in sections 1–4, so that check 2 stays a test): (1) a sentence that judges the draft is a reason also when it repeats a criticism just given (S/PV.10006#s17:9–10: Reason; Simon's own labels were a slip); (2) a situation that a later sentence points back to is a reason only if the text presents the draft as an answer to it (S/PV.9860#s4: 9 Reason, 7–8 false); (3) why the mission or measure that the draft renews or creates is needed or good is a reason when the member supports the text (S/PV.10030#s11:1–3 and S/PV.10009#s5:17, 26: Reason). Unchanged: a sentence that only points back to the vote ("It is also the reason we voted against", S/PV.10001#s23:5) stays false (Simon: a toss-up); pride or purpose framing of a vote (S/PV.10009#s5:0, 29) stays as section 3 says (an edge case). |
+| 0.4 (result) | 2026-11-24 | Sonnet with v0.4 on check 2: kappa 0.56 against Simon (v0.3: 0.59), recall 0.90, precision 0.47, 38 Reason (v0.3: 27). Fixes S/PV.9860#s4 and S/PV.10030#s11, but rule (3) makes Sonnet label too much in supportive statements. Not used for training labels: they stay v0.3. |

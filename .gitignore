@@ -16,7 +16,22 @@ profile_default/
 ipython_config.py
 .venv
 
-/data
+# Local data. Only the empty Label Studio folders of the reason model are in git (.gitkeep). The
+# tasks and config come from `python -m sc.reason.labelstudio tasks`, the labels are in MongoDB,
+# and the exports from Label Studio stay local.
+/data/*
+!/data/sc_meeting_records/
+/data/sc_meeting_records/*
+!/data/sc_meeting_records/reason/
+/data/sc_meeting_records/reason/*
+!/data/sc_meeting_records/reason/labelstudio/
+/data/sc_meeting_records/reason/labelstudio/*
+!/data/sc_meeting_records/reason/labelstudio/.gitkeep
+!/data/sc_meeting_records/reason/labelstudio/exports/
+/data/sc_meeting_records/reason/labelstudio/exports/*
+!/data/sc_meeting_records/reason/labelstudio/exports/.gitkeep
+# Personal working notes on the reason model, local only.
+/notebooks/Simon/sc/reason/REASON_STATUS.md
 *.pkl
 resolution_table.csv
 resolution_subject_table.csv
