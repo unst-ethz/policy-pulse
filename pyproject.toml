@@ -16,6 +16,7 @@ dependencies = [
     "pandas==2.3.3",
     "plotly==6.3.0",
     "psycopg[binary]>=3.3.5",
+    "pymongo>=4.10,<5",
     "python-dotenv>=1.2.3",
     "pyyaml==6.0.3",
     "rapidfuzz==3.13.0",
@@ -88,5 +89,9 @@ dev = [
 # (what the Docker image runs) leaves both out. Install with `uv sync --group notebooks`.
 notebooks = [
     "altair>=6.2.2",
+    "ipykernel>=7.4.0",
     "marimo>=0.24.0",
+    # SC pipeline PDF reader (notebooks/Simon/sc/ingest: fetch, paragraphs). Exact version: a new
+    # one can change the extracted text, and the frozen reason sentence table must keep its text.
+    "pymupdf==2.2",
 ]
