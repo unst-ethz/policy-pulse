@@ -15,7 +15,7 @@
 # TODO(mongodb phase 5): the MongoDB dev snapshot image does not exist yet. Until undl-ingest
 # publishes it (docs/mongodb_migration_plan.md, phase 5), this starts an EMPTY MongoDB, and
 # `init-env` fails its data check with "These collections are empty". To develop against real
-# data meanwhile, fill it yourself, e.g. with undl-ingest's scripts/copy_postgres_to_mongo.py.
+# data meanwhile, copy the dev cluster pp-dev into it (README, "Local database").
 # When the snapshot lands: swap the image below for it, make the healthcheck test for the data
 # itself (`db.member_states.countDocuments() > 0`, the snapshot restores before it is queryable),
 # and update IMAGE in app/dev/init_env.py. The data is then a snapshot, not a live mirror.

@@ -1,7 +1,7 @@
-"""The Policy Pulse HTTP API (FastAPI), serving the same data and analyses as the Dash app.
+"""The Policy Pulse HTTP API (FastAPI), serving the data and analyses to the Vue frontend.
 
-Importing this module loads the data from MongoDB (through `app.data`), exactly like the Dash
-app: under gunicorn's `--preload` that happens once in the master and the workers share it.
+Importing this module loads the data from MongoDB (through `app.data`): under gunicorn's
+`--preload` that happens once in the master and the workers share it.
 
     uv run start-api                                          # dev server on :8000
     gunicorn -k uvicorn_worker.UvicornWorker --preload app.api.main:app   # production

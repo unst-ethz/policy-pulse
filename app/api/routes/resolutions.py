@@ -115,8 +115,8 @@ def export_resolutions(
 ) -> Response:
     """The filtered resolutions as CSV, with a named vote column per requested State.
 
-    Applies dates, subjects and keyword; `country_mode` only with `apply_country`, as by default
-    in the Dash download.
+    Applies dates, subjects and keyword; `country_mode` only with `apply_country`, as the old Dash
+    download did by default.
     """
     vote_countries = country_list(votes, "votes")
     if criteria.country and criteria.country not in vote_countries:
