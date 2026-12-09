@@ -1,6 +1,6 @@
 # From Dash prototype to a mature prototype (Vue 3 frontend)
 
-Status: Phase 1 done; a Vue prototype covering phases 2–3 is in `web/` (branch `feature/api-phase1`, 2026-10-22). Dash is still in place.
+Status: Phase 1 done; a Vue prototype covering phases 2–3 is in `web/` (branch `feature/api-phase1`, 2026-10-22). Dash was retired in 2026-12 with the move to AWS; the Vue app and the API are what runs.
 
 ## 1. Where we are
 

@@ -14,7 +14,7 @@ This is a change from how it used to work: until 2026-09 the app fetched bulk CS
 itself on a cache miss, processed them, and wrote a local CSV + pickle cache — which meant a
 multi-minute startup after every deploy. That pipeline (`fetchers/`, `core/`, `data/fetcher.py`,
 `data/merger.py`, the thesaurus and SC processors) was removed once the storage layer landed; see
-`plans/app_postgres_migration_plan.md` and `git log` if you need the old implementation.
+`git log` if you need the old implementation.
 
 ### Key features
 

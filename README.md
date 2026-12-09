@@ -2,7 +2,7 @@
 
 Policy Pulse is a project of the UN-ETH Student Team that aims to create a powerful interactive data analysis platform for UN voting records.
 
-Website: http://unst-dev.vsos.ethz.ch/
+Website: https://d3g2ze5nn8nxzv.cloudfront.net (the old http://unst-dev.vsos.ethz.ch/ redirects there)
 
 ## Development
 
@@ -61,7 +61,13 @@ uv run init-env
 
 That writes a `.env` if you don't have one, pulls and starts the database, waits for it to be healthy, then connects through the app's own settings and counts the core collections, so it fails loudly if the database came up empty rather than leaving you to discover it as a blank page. When it prints `Ready`, `uv run start-api` will work.
 
-> **Not yet a snapshot.** The MongoDB dev snapshot image (a weekly dump of production, phase 5 of undl-ingest's `docs/mongodb_migration_plan.md`) does not exist yet, so `docker-compose.yml` starts an *empty* `mongodb-atlas-local` and `init-env` stops at its data check. Until then, fill it yourself, e.g. with undl-ingest's `scripts/copy_postgres_to_mongo.py` against the Postgres snapshot. The sections below describe how it works once the snapshot image is in place.
+> **Not yet a snapshot.** The MongoDB dev snapshot (a weekly dump of production) does not exist yet, so `docker-compose.yml` starts an *empty* `mongodb-atlas-local` and `init-env` stops at its data check. Until then, copy the dev cluster `pp-dev` into it (ask for a read-only `pp-dev` URI):
+>
+> ```bash
+> docker run --rm --network host mongo:8.0 sh -c 'mongodump --uri="<pp-dev URI>" --db=policy_pulse --archive | mongorestore --uri="mongodb://localhost:27017/?directConnection=true" --archive --drop'
+> ```
+>
+> The sections below describe how it works once the snapshot is in place.
 
 If port 27017 is already taken by a MongoDB of your own:
 
@@ -106,8 +112,14 @@ of the snapshot, not somewhere to keep work.
 
 ### What the data is
 
-A **snapshot**, not a live mirror: it is published weekly, so expect it to be a few days behind
-production.
+A **snapshot**, not a live mirror: once it exists it is published weekly, so expect it to be a few days behind production.
 
-The publishing side lives in `undl-ingest` (`deploy/undl-snapshot`, `snapshot/`); its
-`deploy/README.md` documents why the snapshot works this way and how to trigger one early.
+## Deployment
+
+Policy Pulse runs on AWS (eu-north-1): the Vue app as static files on S3 behind CloudFront, the API as an always-on Fargate service behind API Gateway, both under one CloudFront URL (`/api/*` goes to the API). The data comes from MongoDB Atlas (`pp-prd`), which `undl-ingest` fills on a schedule.
+
+- **Deploy**: merge to `main`. `deploy.yml` runs the CI, pushes the API image to ECR as `:<sha>` and `:main` and redeploys the ECS service, and syncs the built web app to S3. The API is back about a minute later, once its new task has loaded the data; some API requests can fail during that minute.
+- **Caching**: CloudFront caches API responses for 15 minutes, so new data shows up at most 15 minutes after an ingest or deploy.
+- **Rollback**: revert the commit on `main`, or tag an older `:<sha>` in ECR as `:main` again and redeploy the service.
+
+Everything else (the infrastructure, secrets, logs, costs) is in [policy-pulse-infra](https://github.com/unst-ethz/policy-pulse-infra).
