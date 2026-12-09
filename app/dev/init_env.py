@@ -347,7 +347,7 @@ def main() -> None:
     port = db_port()
     _say("")
     _say(f"Ready. MongoDB is on localhost:{port} (database policy_pulse).")
-    _say("Start the app with `uv run start-app` — http://127.0.0.1:8050")
+    _say("Start the API with `uv run start-api` — http://127.0.0.1:8000/api/docs")
     _say("The data is a weekly snapshot; `uv run update-db` moves you to a newer one.")
 
 
