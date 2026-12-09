@@ -77,11 +77,11 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 24 # same as web/Dockerfile
+          node-version: 24 # same as ci.yml
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      # `npm run build` type-checks (vue-tsc) before the Vite build; no WEB_BASE, CloudFront serves at /.
+      # `npm run build` type-checks (vue-tsc) before the Vite build.
       - name: Build
         run: |
           npm ci --no-audit --no-fund
