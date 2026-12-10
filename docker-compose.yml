@@ -1,35 +1,14 @@
-# Local development database.
-#
-#   uv run init-env               # does everything below, plus .env and a data check
-#
-# or, by hand:
-#
-#   docker compose pull
-#   docker compose up -d
+# Local development database: an empty MongoDB that `uv run init-env` fills with a copy of the
+# dev cluster pp-dev (PP_DEV_URI in .env), and `uv run update-db` copies again.
 #
 # Then point the app at mongodb://localhost:27017/?directConnection=true (as in .env.example).
 #
 # This is NOT the app: the app's own image is built from ./Dockerfile and runs against whatever
 # MONGODB_URI it is given. This file only provides the database that .env points at.
-#
-# TODO(mongodb phase 5): the MongoDB dev snapshot image does not exist yet. Until undl-ingest
-# publishes it (docs/mongodb_migration_plan.md, phase 5), this starts an EMPTY MongoDB, and
-# `init-env` fails its data check with "These collections are empty". To develop against real
-# data meanwhile, copy the dev cluster pp-dev into it (README, "Local database").
-# When the snapshot lands: swap the image below for it, make the healthcheck test for the data
-# itself (`db.member_states.countDocuments() > 0`, the snapshot restores before it is queryable),
-# and update IMAGE in app/dev/init_env.py. The data is then a snapshot, not a live mirror.
-#
-# To move to a newer snapshot: `uv run update-db`. Note that `pull` + `up -d` is NOT enough --
-# the image restores its dump only into a *fresh* data directory, so recreating the container on
-# a newer image serves the old volume unchanged: new image, old rows, healthy container. The
-# volume has to go: `docker compose pull && docker compose down -v && docker compose up -d`.
 
 services:
-  # Not `db`/`policy-pulse-db`: those are the Postgres snapshot's, and reusing the service name
-  # would make compose recreate that container as this one.
   mongo:
-    # TODO(mongodb phase 5): the snapshot image; pin a dated tag of it to freeze your data.
+    # Also ships mongodump/mongorestore, which init-env uses for the copy.
     image: mongodb/mongodb-atlas-local:8.0.15
     container_name: policy-pulse-mongo
     restart: unless-stopped
@@ -41,8 +20,7 @@ services:
     volumes:
       - mongodata:/data/db
     healthcheck:
-      # The image's own readiness check. TODO(mongodb phase 5): check for the data itself, see
-      # the header.
+      # The image's own readiness check; init-env checks the data itself.
       test: ["CMD", "/usr/local/bin/runner", "healthcheck"]
       interval: 5s
       timeout: 5s
