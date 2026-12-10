@@ -53,21 +53,18 @@ interactive documentation at `/api/docs` lists every endpoint with its parameter
 
 ## Local database
 
-The app is a read-only consumer of a MongoDB database that the separate `undl-ingest` repo fills. `init-env` starts a local MongoDB for it:
+The app is a read-only consumer of a MongoDB database that the separate `undl-ingest` repo fills. Locally you work on a copy of the dev cluster `pp-dev`, which is itself a copy of production, refreshed by hand (`scripts/refresh-dev` in [policy-pulse-infra](https://github.com/unst-ethz/policy-pulse-infra)).
 
 ```bash
-uv run init-env
+uv run init-env          # local MongoDB, filled with a copy of pp-dev
+uv run update-db         # copy pp-dev again, replacing the local data
 ```
 
-That writes a `.env` if you don't have one, pulls and starts the database, waits for it to be healthy, then connects through the app's own settings and counts the core collections, so it fails loudly if the database came up empty rather than leaving you to discover it as a blank page. When it prints `Ready`, `uv run start-api` will work.
+`init-env` writes a `.env` if you don't have one, starts the database (`docker-compose.yml`), waits for it to be healthy, copies `pp-dev` into it if it is still empty, then connects through the app's own settings and counts the core collections, so it fails loudly if the data isn't there rather than leaving you to discover it as a blank page. When it prints `Ready`, `uv run start-api` will work. The copy takes about a minute.
 
-> **Not yet a snapshot.** The MongoDB dev snapshot (a weekly dump of production) does not exist yet, so `docker-compose.yml` starts an *empty* `mongodb-atlas-local` and `init-env` stops at its data check. Until then, copy the dev cluster `pp-dev` into it (ask for a read-only `pp-dev` URI):
->
-> ```bash
-> docker run --rm --network host mongo:8.0 sh -c 'mongodump --uri="<pp-dev URI>" --db=policy_pulse --archive | mongorestore --uri="mongodb://localhost:27017/?directConnection=true" --archive --drop'
-> ```
->
-> The sections below describe how it works once the snapshot is in place.
+It needs `PP_DEV_URI` in `.env`: the connection string of the read-only user `pp_dev_read` on `pp-dev`. Ask whoever runs the infrastructure for it; it is a secret and never goes into the repo.
+
+`update-db` replaces every collection it copies, so **anything you changed in the local database is gone afterwards** — it is a disposable copy, not somewhere to keep work. Restart the API afterwards; data is read once, at startup.
 
 If port 27017 is already taken by a MongoDB of your own:
 
@@ -75,44 +72,7 @@ If port 27017 is already taken by a MongoDB of your own:
 POLICY_PULSE_DB_PORT=27018 uv run init-env       # remember to set the port in MONGODB_URI in .env too
 ```
 
-### Without the Python wrapper
-
-`init-env` is a convenience around `docker-compose.yml`; everything it does can be done by hand:
-
-```bash
-cp .env.example .env
-docker compose pull
-docker compose up -d
-docker compose ps        # wait for the healthcheck to say "healthy"
-```
-
-The container is `policy-pulse-mongo`, listening on `127.0.0.1:27017`, database `policy_pulse`, no credentials.
-
-### Updating to a newer snapshot
-
-```bash
-uv run update-db          # --force re-seeds even when you are already current
-```
-
-It pulls the newest image, wipes the data volume, re-seeds, and prints the row counts with the
-change against what you had. Restart the app afterwards — data is read once, at import.
-
-Note that **`docker compose pull && docker compose up -d` does not update the data.** It recreates
-the container on the new image, but the image restores its dump only into a *fresh* data
-directory, so the old volume is served as-is: new image, old rows, healthy container, no warning.
-The volume has to go, which is what `update-db` does (and why it skips the wipe when it can tell
-you are already current — it keeps a marker inside the volume recording what seeded it). By hand:
-
-```bash
-docker compose pull && docker compose down -v && docker compose up -d
-```
-
-Either way this **discards anything you changed in the local database** — it is a disposable copy
-of the snapshot, not somewhere to keep work.
-
-### What the data is
-
-A **snapshot**, not a live mirror: once it exists it is published weekly, so expect it to be a few days behind production.
+The container is `policy-pulse-mongo`, listening on `127.0.0.1:27017`, database `policy_pulse`, no credentials. `docker compose down -v` deletes it with its data.
 
 ## Deployment
 

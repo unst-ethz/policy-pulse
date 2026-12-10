@@ -2,16 +2,15 @@
 `uv run init-env` — one command from a fresh clone to a working local database.
 
 It writes a `.env` if there isn't one, starts the local MongoDB from the repo's
-`docker-compose.yml`, waits for it to be healthy, and then connects to it through the app's own
-data layer (`app.un_data_stream.data.db`) and counts the core collections. That last step is
-the point of the whole thing: the container can start, report healthy and still be the wrong
-database, so this exits nonzero unless the rows the app needs are really there.
+`docker-compose.yml`, waits for it to be healthy, copies the dev cluster's `policy_pulse`
+database into it (`PP_DEV_URI` in `.env`, a read-only user on `pp-dev`) if it is still empty, and
+then connects to it through the app's own data layer (`app.un_data_stream.data.db`) and counts
+the core collections. That last step is the point of the whole thing: the container can start,
+report healthy and still be the wrong database, so this exits nonzero unless the rows the app
+needs are really there.
 
-It mirrors `undl-ingest`'s own `init-env` step for step, the same way this repo's `data/db.py`
-mirrors that repo's `common/db.py` — same container, same collections, same checks, no shared
-code.
-The difference is that this one verifies through `app.data`'s connection settings, so a `.env`
-pointing somewhere else is caught here rather than as a blank page later.
+`pp-dev` is a copy of production, refreshed by hand with `scripts/refresh-dev` in
+policy-pulse-infra. `uv run update-db` copies it again, replacing the local data.
 
 Deliberately dev-only. It is never imported by the app and never runs in the container — it just
 lives under `app/` because that is the one package the wheel installs, which is what makes
@@ -32,9 +31,8 @@ ENV_FILE = REPO_ROOT / ".env"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 
 CONTAINER_NAME = "policy-pulse-mongo"
-# TODO(mongodb phase 5): the MongoDB dev snapshot image, once undl-ingest publishes one (see
-# docker-compose.yml). Until then this is the empty base image and the count check below fails.
-IMAGE = "mongodb/mongodb-atlas-local:8.0.15"
+# The database on pp-dev that is copied; locally it lands in MONGODB_DATABASE.
+SOURCE_DATABASE = "policy_pulse"
 
 # What `DataRepository` reads on startup, as {label: (collection, filter)}: the three collections,
 # plus the embedded data that replaced the old vote, subject-pair, broader and closure tables. An
@@ -103,7 +101,7 @@ def ensure_env_file() -> None:
             line = f"MONGODB_URI=mongodb://localhost:{port}/?directConnection=true"
         lines.append(line)
     header = (
-        "# Written by `uv run init-env` for the local snapshot database (docker-compose.yml).\n"
+        "# Written by `uv run init-env` for the local database (docker-compose.yml).\n"
         "# Yours to edit — it is gitignored and never committed.\n"
     )
     ENV_FILE.write_text(header + "\n".join(lines) + "\n")
@@ -126,33 +124,6 @@ def check_docker() -> None:
             f"{result.stderr.strip()}"
         )
     _say("==> Docker is available")
-
-
-def compose_pull(image: str | None = None) -> None:
-    """Pull the snapshot image, translating the two failures people actually hit."""
-    _say(f"==> Pulling {image or IMAGE}")
-    result = _run(_compose("pull"), cwd=REPO_ROOT)
-    if result.returncode == 0:
-        return
-
-    stderr = result.stderr.strip()
-    lowered = stderr.lower()
-    if "unauthorized" in lowered or "denied" in lowered or "authentication required" in lowered:
-        raise InitEnvError(
-            "Not authorised to pull the snapshot image.\n"
-            "It is a private GHCR package, so Docker needs a GitHub token with `read:packages`:\n"
-            "    docker login ghcr.io -u <your-github-username>\n"
-            "(paste the token as the password), then run `uv run init-env` again.\n\n"
-            f"{stderr}"
-        )
-    if "not found" in lowered or "manifest unknown" in lowered:
-        raise InitEnvError(
-            f"{IMAGE} has no image to pull.\n"
-            "If you are logged in, the VM may not have published a snapshot yet — check "
-            "`undl-snapshot.service` on the ingest VM (see undl-ingest's deploy/README.md).\n\n"
-            f"{stderr}"
-        )
-    raise InitEnvError(f"`docker compose pull` failed.\n\n{stderr}")
 
 
 def compose_up() -> None:
@@ -187,8 +158,7 @@ def _health_status() -> str | None:
 def wait_for_healthy() -> None:
     """Poll until the container's healthcheck passes.
 
-    Healthy only means MongoDB is up (see docker-compose.yml's TODO for the snapshot's data
-    check); whether the data is there is `check_counts`' question.
+    Healthy only means MongoDB is up; whether the data is there is `check_counts`' question.
     """
     _say(f"==> Waiting for {CONTAINER_NAME} to be healthy")
     deadline = time.monotonic() + HEALTH_TIMEOUT_SECONDS
@@ -207,8 +177,7 @@ def wait_for_healthy() -> None:
     _stream_run(["docker", "logs", "--tail", "30", CONTAINER_NAME])
     raise InitEnvError(
         f"{CONTAINER_NAME} did not become healthy within {HEALTH_TIMEOUT_SECONDS}s.\n"
-        "If the volume predates the current image the snapshot is not re-applied — "
-        "`docker compose down -v && uv run init-env` wipes it and re-seeds from the image."
+        "`docker compose down -v && uv run init-env` starts over with a fresh volume."
     )
 
 
@@ -243,7 +212,7 @@ def read_counts() -> dict[str, int]:
 def check_counts(previous: dict[str, int] | None = None) -> dict[str, int]:
     """Print the core document counts, with deltas when we know the old ones.
 
-    Fails if any is zero — that is the snapshot not having restored.
+    Fails if any is zero — that is the copy from pp-dev not having worked.
     """
     _say("==> Checking the data through the app's own connection settings")
     counts = read_counts()
@@ -258,73 +227,71 @@ def check_counts(previous: dict[str, int] | None = None) -> dict[str, int]:
 
     empty = [label for label, count in counts.items() if count == 0]
     if empty:
-        # TODO(mongodb phase 5): until the snapshot image exists, the database starts empty and
-        # this is expected; see docker-compose.yml.
         raise InitEnvError(
             f"These collections are empty: {', '.join(empty)}.\n"
-            "The snapshot did not restore — most likely an old `mongodata` volume survived, which "
-            "the image's restore step deliberately leaves alone. Wipe it and try again:\n"
-            "    docker compose down -v && uv run init-env\n"
-            "(Until the MongoDB snapshot image exists, the local database starts empty: see the "
-            "TODO in docker-compose.yml.)"
+            "The copy from pp-dev is incomplete, or pp-dev itself is. Copy it again with "
+            "`uv run update-db`; if that doesn't help, pp-dev needs a refresh from production "
+            "(`scripts/refresh-dev` in policy-pulse-infra)."
         )
     return counts
 
 
-def compose_image() -> str:
-    """The image reference the compose file resolves to, env interpolation and all."""
-    result = _run(_compose("config", "--images"), cwd=REPO_ROOT)
-    images = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if result.returncode != 0 or not images:
-        raise InitEnvError(f"Could not read the image from {COMPOSE_FILE.name}.\n\n{result.stderr}")
-    return images[0]
+def _local_is_empty() -> bool:
+    """True when the local database has no resolutions yet, i.e. was never copied."""
+    try:
+        return read_counts()["resolutions"] == 0
+    except InitEnvError:
+        raise
+    except Exception:
+        return True
 
 
-def _image_id(reference: str) -> str | None:
-    """The local image id `reference` resolves to, or None if it isn't present locally."""
-    result = _run(["docker", "image", "inspect", "--format", "{{.Id}}", reference])
-    return result.stdout.strip() if result.returncode == 0 else None
+def copy_from_dev() -> None:
+    """Copy `policy_pulse` from pp-dev into the local database, replacing what is there.
 
+    Runs `mongodump | mongorestore` inside the database container, which ships both tools: no
+    second image, and no host networking (which behaves differently on Docker Desktop). The URI
+    goes in through the environment, so it never shows up in a process list.
+    """
+    from app.un_data_stream.data import db
 
-def _running_image_id() -> str | None:
-    """The image id the database container is actually running, or None if there is no container."""
-    result = _run(["docker", "inspect", "--format", "{{.Image}}", CONTAINER_NAME])
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
-# Written into the data volume itself once a seed has been verified. The volume is the thing whose
-# contents we are asking about, and this marker shares its lifetime exactly: `docker compose down
-# -v` destroys both together, so the marker can never outlive the data it describes.
-#
-# The image id alone cannot answer "is my data current?". `docker compose pull && up -d` recreates
-# the container on the new image *without* re-running the restore, which leaves a container that
-# reports the new image while serving the old rows — so comparing the running image to the pulled
-# one says "up to date" precisely when the data is stale. This marker records what actually seeded
-# the volume, which is the question.
-SEED_MARKER = "/data/db/.policy-pulse-seeded-from"
-
-
-def read_seed_marker() -> str | None:
-    """The image id this volume was seeded from, or None if unknown (no container, or seeded by
-    something other than these commands)."""
-    result = _run(["docker", "exec", CONTAINER_NAME, "cat", SEED_MARKER])
+    db.load_env()
+    source = os.environ.get("PP_DEV_URI", "").strip()
+    if not source:
+        raise InitEnvError(
+            f"PP_DEV_URI is not set in {ENV_FILE.name}.\n"
+            "It is the connection string of the read-only user on the dev cluster pp-dev; ask "
+            f"whoever runs the infrastructure for it and add it to {ENV_FILE.name}:\n"
+            "    PP_DEV_URI=mongodb+srv://pp_dev_read:<password>@<pp-dev host>/"
+        )
+    target_db = os.environ["MONGODB_DATABASE"]
+    _say(f"==> Copying {SOURCE_DATABASE} from pp-dev into the local database {target_db}")
+    script = (
+        f'mongodump --uri="$PP_DEV_URI" --db={SOURCE_DATABASE} --archive --quiet'
+        ' | mongorestore --uri="mongodb://localhost:27017/?directConnection=true" --archive'
+        f' --drop --quiet --nsFrom="{SOURCE_DATABASE}.*" --nsTo="{target_db}.*"'
+    )
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-e",
+            "PP_DEV_URI",
+            CONTAINER_NAME,
+            "sh",
+            "-c",
+            f"set -o pipefail; {script}",
+        ],
+        env={**os.environ, "PP_DEV_URI": source},
+        capture_output=True,
+        text=True,
+    )
     if result.returncode != 0:
-        return None
-    return result.stdout.strip() or None
-
-
-def write_seed_marker(image_id: str) -> None:
-    """Record what seeded this volume. Best effort: failing to write it costs a future no-op
-    update, which is not worth failing an otherwise successful setup over."""
-    _run(["docker", "exec", CONTAINER_NAME, "sh", "-c", f"printf %s '{image_id}' > {SEED_MARKER}"])
-
-
-def compose_down(remove_volumes: bool) -> None:
-    """Stop the database, optionally destroying its data volume."""
-    args = ["down", "-v"] if remove_volumes else ["down"]
-    result = _run(_compose(*args), cwd=REPO_ROOT)
-    if result.returncode != 0:
-        raise InitEnvError(f"`docker compose {' '.join(args)}` failed.\n\n{result.stderr.strip()}")
+        stderr = result.stderr.strip()
+        hint = ""
+        if "authentication failed" in stderr.lower() or "bad auth" in stderr.lower():
+            hint = f"pp-dev refused the user or password in PP_DEV_URI ({ENV_FILE.name}).\n"
+        raise InitEnvError(f"{hint}Copying from pp-dev failed.\n\n{stderr}")
 
 
 def main() -> None:
@@ -332,91 +299,47 @@ def main() -> None:
     try:
         ensure_env_file()
         check_docker()
-        compose_pull()
         compose_up()
         wait_for_healthy()
+        if _local_is_empty():
+            copy_from_dev()
+        else:
+            _say("==> The local database already has data; `uv run update-db` copies pp-dev again")
         check_counts()
-        # Record what seeded this volume so `update-db` can tell later whether it is still current.
-        image_id = _image_id(compose_image())
-        if image_id is not None:
-            write_seed_marker(image_id)
     except InitEnvError as exc:
         print(f"\ninit-env failed.\n\n{exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
     port = db_port()
     _say("")
-    _say(f"Ready. MongoDB is on localhost:{port} (database policy_pulse).")
+    _say(f"Ready. MongoDB is on localhost:{port} (database {os.environ['MONGODB_DATABASE']}).")
     _say("Start the API with `uv run start-api` — http://127.0.0.1:8000/api/docs")
-    _say("The data is a weekly snapshot; `uv run update-db` moves you to a newer one.")
+    _say("The data is a copy of pp-dev; `uv run update-db` copies it again.")
 
 
 def update() -> None:
-    """Entry point for `uv run update-db` — move the local database to the newest snapshot.
+    """Entry point for `uv run update-db` — copy pp-dev again, replacing the local data.
 
-    `docker compose pull && docker compose up -d` is *not* enough on its own, and fails silently
-    when it is wrong. The image restores its dump only on a fresh data directory, so an existing
-    `mongodata` volume means the new image starts up against the old data: the container is
-    healthy, the collections are full, and nothing has changed. The volume has to go for the new
-    snapshot to land, which is why this wipes it rather than just recreating the container.
-
-    Since that wipe is destructive, it is skipped when the pulled image is the one already running
-    (`--force` re-seeds anyway, for a dev database someone has scribbled on).
+    `mongorestore --drop` replaces each collection it restores, so there is no volume to wipe;
+    anything you changed in the local database is gone afterwards.
     """
-    force = "--force" in sys.argv[1:]
     try:
         check_docker()
-        image = compose_image()
-
-        running = _running_image_id()
-        seeded_from = read_seed_marker() if running is not None else None
-        previous: dict[str, int] | None = None
-        if running is not None:
-            # Best effort: if the current database is unreachable there is simply nothing to
-            # compare against, which is not a reason to refuse to update.
-            try:
-                previous = read_counts()
-            except Exception:
-                previous = None
-
-        compose_pull(image)
-        pulled = _image_id(image)
-
-        if seeded_from is not None and seeded_from == pulled and not force:
-            _say("")
-            _say("Already on the newest published snapshot — nothing to do.")
-            _say("(`uv run update-db --force` re-seeds from it anyway.)")
-            return
-
-        if running is None:
-            _say("==> No database container yet — creating one")
-        elif seeded_from is None:
-            # Either an older volume from before these commands existed, or one that a manual
-            # `docker compose up -d` recreated without re-seeding. Both mean the data's provenance
-            # is unknown, and re-seeding is the only way to make it known.
-            _say("==> Cannot tell what this volume was seeded from — re-seeding to be sure")
-        elif seeded_from != pulled:
-            _say("==> New snapshot pulled; re-seeding from it")
-        else:
-            _say("==> Already current, re-seeding anyway (--force)")
-
-        # The wipe and the re-create are one step from the caller's point of view, but `down -v`
-        # is the part that actually discards data, so it is announced before it happens.
-        _say("==> Clearing the data volume (`docker compose down -v`) — the snapshot only ever")
-        _say("    restores into a fresh one")
-        compose_down(remove_volumes=True)
         compose_up()
         wait_for_healthy()
+        try:
+            previous: dict[str, int] | None = read_counts()
+        except Exception:
+            previous = None  # nothing to compare against is not a reason to refuse to update
+        copy_from_dev()
         check_counts(previous=previous)
-        if pulled is not None:
-            write_seed_marker(pulled)
     except InitEnvError as exc:
         print(f"\nupdate-db failed.\n\n{exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
     _say("")
-    _say(f"Updated. MongoDB is on localhost:{db_port()} with the newest snapshot.")
-    _say("Restart the app (`uv run start-app`) to load it — data is read once, at import.")
+    _say(f"Updated. MongoDB is on localhost:{db_port()} with a fresh copy of pp-dev.")
+    _say("Restart the API (`uv run start-api`) to load it — data is read once, at import.")
 
 
 if __name__ == "__main__":
